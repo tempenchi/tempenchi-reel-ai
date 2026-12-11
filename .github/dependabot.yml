@@ -1,0 +1,31 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "10:00"
+      timezone: Asia/Tokyo
+    groups:
+      npm-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      # Remove after TypeScript 7.1 is released and the Svelte checks pass with it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "10:00"
+      timezone: Asia/Tokyo
+    groups:
+      github-actions-dependencies:
+        patterns:
+          - "*"

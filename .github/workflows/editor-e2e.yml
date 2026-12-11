@@ -1,0 +1,65 @@
+name: Editor E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  editor-e2e:
+    name: Playwright E2E (ubuntu-24.04, Chromium)
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    env:
+      CI_EDITOR_PROJECT_ID: ci-editor-e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: node pnpm ffmpeg
+      - name: Report runner and ffmpeg versions
+        run: |
+          uname -srm
+          if command -v sw_vers >/dev/null 2>&1; then sw_vers; elif [ -r /etc/os-release ]; then cat /etc/os-release; fi
+          node --version
+          pnpm --version
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+      - name: Run E2E in an isolated worktree
+        run: |
+          set -euo pipefail
+          TASK_DIR="$RUNNER_TEMP/video-studio-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          export CI_TEST_DIR="$TASK_DIR"
+          export VIDEO_STUDIO_TEST_ROOT="$TASK_DIR/user-data"
+          export VIDEO_STUDIO_CACHE_DIR="$TASK_DIR/cache"
+          export PLAYWRIGHT_BROWSERS_PATH="$TASK_DIR/playwright-browsers"
+          WORKTREE="$TASK_DIR/worktree"
+          mkdir -p "$TASK_DIR"
+          cleanup() {
+            case "$TASK_DIR" in "$RUNNER_TEMP"/video-studio-e2e-*) ;; *) return 1 ;; esac
+            git -C "$GITHUB_WORKSPACE" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
+            rm -rf "$TASK_DIR"
+          }
+          trap cleanup EXIT INT TERM
+          CHECKOUT_SHA="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          git -C "$GITHUB_WORKSPACE" worktree add --detach "$WORKTREE" "$CHECKOUT_SHA"
+          cd "$WORKTREE"
+          pnpm install --frozen-lockfile
+          pnpm exec playwright --version
+          pnpm exec playwright install chromium
+          pnpm run test:editor:e2e
+      - name: Always remove this run's worktree and temporary files
+        if: always()
+        run: |
+          TASK_DIR="$RUNNER_TEMP/video-studio-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          WORKTREE="$TASK_DIR/worktree"
+          case "$TASK_DIR" in "$RUNNER_TEMP"/video-studio-e2e-*) ;; *) exit 1 ;; esac
+          git -C "$GITHUB_WORKSPACE" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
+          rm -rf "$TASK_DIR"
