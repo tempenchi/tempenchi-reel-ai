@@ -1,0 +1,22 @@
+extends: default
+
+ignore: |
+  **/node_modules/**
+  **/.git/**
+  **/.agents/**
+  output/**
+  pnpm-lock.yaml
+
+rules:
+  comments:
+    require-starting-space: true
+    ignore-shebangs: true
+    min-spaces-from-content: 1
+  document-start: disable
+  line-length:
+    max: 140
+    allow-non-breakable-words: true
+    allow-non-breakable-inline-mappings: true
+  truthy:
+    allowed-values: ["true", "false", "on"]
+    check-keys: false
