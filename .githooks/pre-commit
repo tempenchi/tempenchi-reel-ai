@@ -3,4 +3,34 @@
 set -euo pipefail
 
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${HOOKS_DIR}/git-secrets-hook" pre_commit "$@"
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+"${HOOKS_DIR}/git-secrets-hook" pre_commit "$@"
+
+MISE_BIN="$(command -v mise || git config --local --get video-studio.miseBinPath || true)"
+if [[ -z "$MISE_BIN" || ! -x "$MISE_BIN" ]]; then
+  printf 'mise is unavailable to this Git hook. Run mise run setup-hooks from a terminal where mise is on PATH, then configure your Git GUI to inherit that PATH.\n' >&2
+  exit 1
+fi
+
+BETTERLEAKS_TOOL='aqua:betterleaks/betterleaks'
+BETTERLEAKS_VERSION="$(MISE_AUTO_INSTALL=0 "$MISE_BIN" config get 'tools."aqua:betterleaks/betterleaks"' --file "${ROOT_DIR}/mise.toml" 2>/dev/null)" || BETTERLEAKS_VERSION=''
+if [[ -z "$BETTERLEAKS_VERSION" ]]; then
+  printf 'Unable to read the Betterleaks version pinned in mise.toml. Run mise run setup-hooks and retry the commit.\n' >&2
+  exit 1
+fi
+
+BETTERLEAKS_INSTALL_DIR="$(MISE_AUTO_INSTALL=0 "$MISE_BIN" where "${BETTERLEAKS_TOOL}@${BETTERLEAKS_VERSION}" 2>/dev/null)" || BETTERLEAKS_INSTALL_DIR=''
+BETTERLEAKS_BIN="$(MISE_AUTO_INSTALL=0 "$MISE_BIN" which betterleaks --tool="${BETTERLEAKS_TOOL}@${BETTERLEAKS_VERSION}" 2>/dev/null)" || BETTERLEAKS_BIN=''
+if [[ -z "$BETTERLEAKS_INSTALL_DIR" || -z "$BETTERLEAKS_BIN" || ! -x "$BETTERLEAKS_BIN" || "$BETTERLEAKS_BIN" != "${BETTERLEAKS_INSTALL_DIR}/"* ]]; then
+  printf 'The Betterleaks version pinned in mise.toml (%s) is unavailable or mise resolved a different executable. Run mise install %s, then retry the commit.\n' "$BETTERLEAKS_VERSION" "$BETTERLEAKS_TOOL" >&2
+  exit 1
+fi
+
+BETTERLEAKS_VERSION_OUTPUT="$("$BETTERLEAKS_BIN" --version 2>/dev/null)" || BETTERLEAKS_VERSION_OUTPUT=''
+if [[ ! "$BETTERLEAKS_VERSION_OUTPUT" =~ ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?([+][0-9A-Za-z.-]+)?) || "${BASH_REMATCH[1]:-}" != "$BETTERLEAKS_VERSION" ]]; then
+  printf 'The Betterleaks executable does not match mise.toml (%s); refusing to scan. Run mise install %s, then retry the commit.\n' "$BETTERLEAKS_VERSION" "$BETTERLEAKS_TOOL" >&2
+  exit 1
+fi
+
+git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ \
+  | "$BETTERLEAKS_BIN" stdin --git-diff --redact
