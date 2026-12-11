@@ -35,7 +35,7 @@ if [[ ! "$BETTERLEAKS_VERSION_OUTPUT" =~ (^|[^0-9])([0-9]+)\. ]]; then
   printf 'Unable to determine the Betterleaks version: %s\n' "$BETTERLEAKS_VERSION_OUTPUT" >&2
   exit 1
 fi
-if (( BASH_REMATCH[2] < 2 )); then
+if ((BASH_REMATCH[2] < 2)); then
   printf 'Betterleaks 2.x or newer is required for --git-diff; mise selected: %s\n' "$BETTERLEAKS_VERSION_OUTPUT" >&2
   exit 1
 fi
