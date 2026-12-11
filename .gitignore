@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.hyperframes/
+.cache/
+.agents/skills/
+
+# Legacy and local user data must stay out of the source checkout.
+projects/
+assets/
+output/
+
+.env.local
+*.mp4
+*.mov
+*.webm
+*.wav
+*.mp3
+*.m4a
+__pycache__/
+*.pyc
+.DS_Store
