@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "./src/editor",
+    "outDir": "./dist/editor-server",
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "types": ["node"]
+  },
+  "files": [
+    "src/editor/shared/edit-plan-v2.ts",
+    "src/editor/shared/project-v2-to-v1.ts",
+    "src/editor/shared/render-plan.ts",
+    "src/editor/server/asset-catalog.ts",
+    "src/editor/server/asset-import.ts",
+    "src/editor/server/asset-path.ts",
+    "src/editor/server/asset-metadata.ts",
+    "src/editor/server/voice-generation.ts"
+  ]
+}

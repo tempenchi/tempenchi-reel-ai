@@ -1,0 +1,47 @@
+{
+  "name": "ai-video-studio",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.27.0",
+  "type": "module",
+  "description": "ローカル素材を使うHyperFrames動画制作環境",
+  "scripts": {
+    "setup:skills": "hyperframes skills update",
+    "dev:editor": "vp dev",
+    "build:editor": "vp build",
+    "build:editor-server": "node scripts/build-editor-server.mjs",
+    "check:editor": "svelte-check --tsconfig ./tsconfig.editor.json --config ./vite.config.ts && vp lint src/editor/ui src/editor/shared/asset-types.ts src/editor/shared/edit-plan-v2.ts src/editor/shared/render-plan.ts src/editor/shared/render-plan.vitest.ts src/editor/shared/audio-automation.ts src/editor/shared/timeline-edit-operations.ts src/editor/shared/timeline-edit-operations.vitest.ts src/editor/server vite.config.ts && vp fmt --check src/editor/ui src/editor/shared/asset-types.ts src/editor/shared/render-plan.ts src/editor/shared/render-plan.vitest.ts src/editor/shared/audio-automation.ts src/editor/shared/timeline-edit-operations.ts src/editor/shared/timeline-edit-operations.vitest.ts src/editor/server vite.config.ts",
+    "test:editor:unit": "pnpm run build:editor-server && node scripts/run-vitest.mjs",
+    "test:editor:e2e": "pnpm run build:editor-server && pnpm run build:editor && node scripts/prepare-editor-e2e-fixture.mjs && playwright test",
+    "test:render:smoke": "pnpm run build:editor-server && node scripts/prepare-render-smoke-fixture.mjs && node scripts/run-render-smoke.mjs",
+    "test:editor:server": "pnpm run build:editor && pnpm run build:editor-server && node scripts/run-node-tests.mjs tests/editor-foundation.node.mjs tests/editor-projection.node.mjs tests/editor-preview.node.mjs tests/editor-preview-frame-cache.node.mjs tests/editor-video-proxy.node.mjs tests/editor-video-proxy-chromium.node.mjs tests/editor-timeline-thumbnail-cache.node.mjs tests/editor-plan-load.node.mjs tests/editor-render-plan.node.mjs tests/editor-audio-render.node.mjs tests/editor-v2-media.node.mjs tests/editor-plan-save.node.mjs tests/editor-assets.node.mjs tests/editor-voice-generation.node.mjs tests/hyperframes-audio-automation.node.mjs && python3 -m unittest discover -s tests -p 'test_editor_*.py'",
+    "analyze": "python3 scripts/analyze-media.py",
+    "build": "pnpm run build:editor-server && node scripts/build.mjs",
+    "render": "pnpm run build:editor-server && node scripts/render.mjs",
+    "edit": "pnpm run build:editor-server && node scripts/editor-server.mjs",
+    "validate": "pnpm run build:editor-server && node scripts/validate.mjs",
+    "check": "pnpm run build:editor-server && node scripts/check.mjs",
+    "verify": "pnpm run build:editor-server && node scripts/verify-render.mjs",
+    "migrate:data": "node scripts/migrate-user-data.mjs",
+    "transcribe": "hyperframes transcribe",
+    "voice": "python3 scripts/generate-voice.py",
+    "voice:voicevox": "python3 scripts/generate-voice.py --engine voicevox",
+    "test": "pnpm run build:editor-server && node scripts/run-node-tests.mjs && python3 -m unittest discover -s tests -p 'test_*.py'"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@types/node": "26.6.11",
+    "@typescript/native": "npm:typescript@7",
+    "gsap": "3.15.1",
+    "happy-dom": "21.0.4",
+    "hyperframes": "0.9.28",
+    "svelte": "5.59.2",
+    "svelte-check": "4.7.8",
+    "typescript": "~6.0.3",
+    "vite-plus": "1.8.0"
+  },
+  "dependencies": {
+    "@elevenlabs/elevenlabs-js": "^2.80.0"
+  }
+}

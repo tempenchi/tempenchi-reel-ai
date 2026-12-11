@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Video Studio Editor</title>
+    <link rel="stylesheet" href="/editor.css" />
+    <script>
+      window.EDITOR_PROJECT = __EDITOR_PROJECT__;
+      window.EDITOR_TOKEN = __EDITOR_TOKEN__;
+      window.EDITOR_ORIGIN = __EDITOR_ORIGIN__;
+    </script>
+    <script type="module" src="/editor.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Video Studio Editor home">
+        <span class="brand-mark" aria-hidden="true">V</span>
+        <span>VIDEO <b>STUDIO</b></span>
+      </a>
+      <div class="project-heading">
+        <span class="eyebrow">LOCAL EDIT SESSION</span>
+        <strong id="project-title">読み込み中…</strong>
+      </div>
+      <div class="top-actions">
+        <span id="save-state" class="save-state">読み込み中</span>
+        <button id="undo-button" class="button quiet" type="button" disabled>↶ Undo</button>
+        <button id="redo-button" class="button quiet" type="button" disabled>↷ Redo</button>
+        <button id="save-button" class="button primary" type="button" disabled>編集計画を保存</button>
+      </div>
+    </header>
+
+    <main id="app" class="editor-grid" aria-busy="true">
+      <section class="panel timeline-panel" aria-labelledby="timeline-title">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">SEQUENCE</span>
+            <h1 id="timeline-title">タイムライン</h1>
+          </div>
+          <div class="panel-meta">
+            <span id="sequence-duration">—</span>
+            <span class="fps-pill" id="fps-pill">— fps</span>
+            <button id="add-clip-button" class="small-button" type="button" disabled>＋ 動画を追加</button>
+          </div>
+        </div>
+        <p class="panel-hint">クリップを選んで尺や演出を調整。順序は選択クリップの設定から入れ替えます。</p>
+        <div id="timeline-scroll" class="timeline-scroll">
+          <div id="timeline-content" class="timeline-content">
+            <div id="timeline-ruler" class="timeline-ruler"></div>
+            <div id="timeline-track" class="timeline-track"></div>
+            <div id="playhead" class="playhead" aria-hidden="true"><span></span></div>
+          </div>
+        </div>
+        <div class="timeline-footer">
+          <span class="legend-dot"></span><span>シーン</span>
+          <span class="legend-transition"></span><span>クロスフェード</span>
+          <span class="footer-note">クリップ追加でBGMの尺は自動延長されず、順序変更後も音声の絶対時刻は自動では移動しません。</span>
+        </div>
+      </section>
+
+      <section class="panel preview-panel" aria-labelledby="preview-title">
+        <div class="panel-heading preview-heading">
+          <div>
+            <span class="eyebrow">LIVE PREVIEW</span>
+            <h1 id="preview-title">プレビュー</h1>
+          </div>
+          <label class="select-label" for="aspect-select">
+            <span>画角</span>
+            <select id="aspect-select">
+              <option value="landscape">横 16:9</option>
+              <option value="portrait">縦 9:16</option>
+            </select>
+          </label>
+        </div>
+        <div id="preview-stage" class="preview-stage landscape">
+          <div class="preview-empty" id="preview-empty">編集内容からプレビューを準備しています…</div>
+          <iframe id="preview-frame" title="編集計画のライブプレビュー" hidden></iframe>
+        </div>
+        <div class="transport">
+          <button id="play-button" class="transport-play" type="button" aria-label="再生" disabled>▶</button>
+          <output id="time-display">00:00:00</output>
+          <input id="seek-range" type="range" min="0" max="1" value="0" aria-label="プレビュー位置" disabled />
+          <span id="end-display">00:00:00</span>
+        </div>
+        <p id="preview-status" class="preview-status">編集内容をプレビューに反映します。</p>
+      </section>
+
+      <section class="panel inspector-panel" aria-labelledby="inspector-title">
+        <div class="panel-heading inspector-heading">
+          <div>
+            <span class="eyebrow">CLIP INSPECTOR</span>
+            <h1 id="inspector-title">選択クリップ</h1>
+          </div>
+          <div class="order-actions">
+            <button id="move-up" class="icon-button" type="button" title="前のシーンへ" disabled>↑</button>
+            <button id="move-down" class="icon-button" type="button" title="次のシーンへ" disabled>↓</button>
+          </div>
+        </div>
+        <div id="inspector-empty" class="empty-state">タイムライン上のシーンを選択してください。</div>
+        <div id="inspector-fields" class="inspector-fields" hidden></div>
+      </section>
+
+      <dialog id="add-clip-dialog" class="clip-dialog" aria-labelledby="add-clip-title">
+        <div>
+          <div class="dialog-heading">
+            <div>
+              <span class="eyebrow">ADD VIDEO</span>
+              <h2 id="add-clip-title">動画クリップを追加</h2>
+            </div>
+            <button id="close-add-clip-dialog" class="icon-button" type="button" aria-label="閉じる">×</button>
+          </div>
+          <p id="add-clip-target" class="help-copy">選択中のシーンの後ろに追加します。</p>
+          <label class="field dialog-field" for="add-clip-asset">
+            <span>素材 · assets/ 内の動画</span>
+            <select id="add-clip-asset" required disabled></select>
+          </label>
+          <label class="field dialog-field" for="add-clip-duration">
+            <span>シーン尺 · frames</span>
+            <input id="add-clip-duration" type="number" min="1" step="1" required disabled />
+            <span id="add-clip-duration-hint" class="field-hint">素材を選ぶと使用可能な最大尺を表示します。</span>
+          </label>
+          <button id="refresh-video-assets" class="small-button" type="button">⟳ 素材一覧を更新</button>
+          <p id="add-clip-message" class="help-copy" aria-live="polite">素材一覧を読み込んでいます…</p>
+          <div class="dialog-actions">
+            <button id="cancel-add-clip-dialog" class="small-button" type="button">キャンセル</button>
+            <button id="confirm-add-clip" class="button primary" type="button" disabled>クリップを追加</button>
+          </div>
+        </div>
+      </dialog>
+
+      <section class="panel notes-panel" aria-labelledby="workflow-title">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">WORKFLOW</span>
+            <h1 id="workflow-title">AI編集との併用</h1>
+          </div>
+          <span class="local-badge"><i></i>この端末内で動作</span>
+        </div>
+        <div class="workflow-copy">
+          <p>画面で調整した内容は、保存ボタンで作品の <code>edit-plan.json</code> に反映されます。Codexに修正を頼んだ後は、ページを再読み込みして最新の計画を開いてください。</p>
+          <p>字幕やクリップの編集は保存前からプレビューに反映されます。範囲外の字幕・レイヤーや音声時刻があるときは、検証エラーを直してから保存してください。</p>
+        </div>
+        <div id="error-banner" class="error-banner" role="alert" hidden></div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span><b>EDIT PLAN</b> is the source of truth</span>
+      <span id="status-message">編集計画を読み込んでいます。</span>
+    </footer>
+  </body>
+</html>

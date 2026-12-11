@@ -1,0 +1,103 @@
+diff --git a/dist/chunk-CSCK6RGC.js b/dist/chunk-CSCK6RGC.js
+index f9e7f2e28807e4329d4b47f3e4fdbe7a86f5138f..f22a626b99c9fe28c4379766f0d1fe0f5cd6ebce 100644
+--- a/dist/chunk-CSCK6RGC.js
++++ b/dist/chunk-CSCK6RGC.js
+@@ -10440,8 +10440,9 @@ async function mixAudioForDelivery(input, duration, pcmSourcePath) {
+     hasAudio = audioResult.success;
+     audioFailures = audioResult.failures;
+     audioPhaseMs = audioResult.phaseMs;
++    audioError = audioResult.error;
+     if (!hasAudio) {
+-      audioError = audioResult.error ?? "audio mix failed for an unknown reason";
++      audioError ??= "audio mix failed for an unknown reason";
+       for (const failure of audioResult.failures ?? []) {
+         log?.warn("Audio track failed", {
+           elementId: failure.elementId,
+@@ -14515,7 +14516,7 @@ async function executeRenderPipeline(input) {
+         [
+           {
+             code: "audio_processing_failed",
+-            message: `Audio mix failed; output would be video-only: ${audioResult.audioError}`,
++            message: `Audio processing did not preserve the requested audio result: ${audioResult.audioError}`,
+             details: {
+               mediaType: "audio",
+               audioFailures: audioFailureDiagnostics(audioFailures),
+@@ -17075,7 +17076,7 @@ function applyDistributedAudioWarningPolicy(job, audioError, audioFailures = [],
+     [
+       {
+         code: "audio_processing_failed",
+-        message: `Audio mix failed; output would be video-only: ${audioError}`,
++        message: `Audio processing did not preserve the requested audio result: ${audioError}`,
+         details: {
+           mediaType: "audio",
+           audioFailures: audioFailureDiagnostics(audioFailures),
+diff --git a/dist/chunk-QT766HQV.js b/dist/chunk-QT766HQV.js
+index 9d90c3f8b940878de6b22c994472cedf80a64dfa..686fd1541a289ffbd59769d6a0db233b92e68018 100644
+--- a/dist/chunk-QT766HQV.js
++++ b/dist/chunk-QT766HQV.js
+@@ -17207,9 +17207,10 @@ function safePathSegment(id, fallbackIndex) {
+ function formatFilterNumber(value) {
+   return Number(value.toFixed(6)).toString();
+ }
+-function buildAtempoFilter(playbackRate) {
++function buildAtempoFilter(playbackRate, preservePitch = true) {
+   let remaining = normalizePlaybackRate(playbackRate);
+   if (Math.abs(remaining - 1) < 1e-9) return null;
++  if (!preservePitch) return `asetrate=${formatFilterNumber(48000 * remaining)},aresample=48000`;
+   const stages = [];
+   while (remaining < 0.5 - 1e-9) {
+     stages.push(0.5);
+@@ -17248,7 +17249,7 @@ function buildRampFilterComplex(lane, duration, headFilter, tailFilter, input) {
+   if (tailFilter) parts.push(`[cat]${tailFilter}[out]`);
+   return parts.join(";");
+ }
+-function preparedAudioOutputArgs(metadata, playbackRate, duration, headFilter, stream) {
++function preparedAudioOutputArgs(metadata, playbackRate, duration, headFilter, stream, preservePitch = true) {
+   const channelFilter = metadata?.channels === 1 ? STEREO_CHANNEL_FILTER : null;
+   const outputArgs = channelFilter ? [] : ["-ac", "2"];
+   if (typeof playbackRate === "object") {
+@@ -17261,7 +17262,7 @@ function preparedAudioOutputArgs(metadata, playbackRate, duration, headFilter, s
+     );
+     return ["-filter_complex", graph, "-map", "[out]", ...outputArgs];
+   }
+-  const filters = [headFilter, channelFilter, buildAtempoFilter(playbackRate)].filter(Boolean);
++  const filters = [headFilter, channelFilter, buildAtempoFilter(playbackRate, preservePitch)].filter(Boolean);
+   if (filters.length > 0) outputArgs.push("-af", filters.join(","));
+   return [...stream ? ["-map", stream] : [], ...outputArgs];
+ }
+@@ -17518,6 +17519,7 @@ function parseAudioElements(html) {
+       end: resolveEnd(el),
+       mediaStart: readMediaStart(el),
+       playbackRate: readElementRateSpec(el),
++      preservePitch: el.getAttribute("data-preserve-pitch") !== "false",
+       loop: el.getAttribute("loop") !== null,
+       layer: layerAttr ? parseInt(layerAttr) : 0,
+       volume: volumeAttr ? parseFloat(volumeAttr) : 1,
+@@ -17640,7 +17642,8 @@ async function extractAudioSegment(srcPath, outputPath, stage, mediaStart, durat
+       warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : timestampTrim,
+       ...options?.padToDuration ? ["apad"] : []
+     ].filter(Boolean).join(",") || null,
+-    metadata ? `0:a:${metadata.audioStream}` : null
++    metadata ? `0:a:${metadata.audioStream}` : null,
++    options?.preservePitch ?? true,
+   );
+   const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
+   const args = [
+@@ -18205,7 +18208,7 @@ async function processCompositionAudio(elements, baseDir, workDir, outputPath, t
+               effectiveSignal,
+               config,
+               audioSidecarUrl,
+-              { loop: element.loop }
++        { loop: element.loop, preservePitch: element.preservePitch }
+             );
+             if (!extractResult.success) {
+               failures.push(
+@@ -18233,7 +18236,7 @@ async function processCompositionAudio(elements, baseDir, workDir, outputPath, t
+               effectiveSignal,
+               config,
+               void 0,
+-              { loop: element.loop }
++              { loop: element.loop, preservePitch: element.preservePitch }
+             );
+             if (!prepResult.success) {
+               failures.push(

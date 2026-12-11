@@ -1,0 +1,35 @@
+{
+  "youtuber": {
+    "background": "#101820",
+    "accent": "#ffe14a",
+    "captionColor": "#ffffff",
+    "captionPlate": "rgba(8, 12, 18, 0.78)",
+    "captionFont": "Noto Sans JP",
+    "captionWeight": 900,
+    "captionOutline": "#111820",
+    "captionRadius": 22,
+    "titleFont": "Noto Sans JP"
+  },
+  "cinematic": {
+    "background": "#080a0e",
+    "accent": "#e2ba83",
+    "captionColor": "#fff8ef",
+    "captionPlate": "rgba(8, 10, 14, 0.68)",
+    "captionFont": "Noto Sans JP",
+    "captionWeight": 700,
+    "captionOutline": "#080a0e",
+    "captionRadius": 8,
+    "titleFont": "Noto Sans JP"
+  },
+  "clean": {
+    "background": "#f4f3ef",
+    "accent": "#c33127",
+    "captionColor": "#ffffff",
+    "captionPlate": "rgba(21, 26, 32, 0.84)",
+    "captionFont": "Noto Sans JP",
+    "captionWeight": 800,
+    "captionOutline": "#151a20",
+    "captionRadius": 12,
+    "titleFont": "Noto Sans JP"
+  }
+}

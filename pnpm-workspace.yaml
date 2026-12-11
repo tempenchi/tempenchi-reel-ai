@@ -1,0 +1,31 @@
+pnpmfile: []
+
+allowBuilds:
+  esbuild@0.28.2: true
+
+overrides:
+  undici: 7.30.2
+  ws: 8.23.0
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vitest@*: 5.1.0
+
+audit:
+  ignore:
+    # Vite+ test tooling currently depends on picomatch <=4.0.7; GitHub lists no patched version yet.
+    - GHSA-fc5q-39xc-vjpf
+
+minimumReleaseAgeExclude:
+  - '@voidzero-dev/vite-plus-core@8.3.8001'
+  - '@voidzero-dev/vite-plus-darwin-arm64@1.8.0'
+  - '@voidzero-dev/vite-plus-darwin-x64@1.8.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-gnu@1.8.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-musl@1.8.0'
+  - '@voidzero-dev/vite-plus-linux-x64-gnu@1.8.0'
+  - '@voidzero-dev/vite-plus-linux-x64-musl@1.8.0'
+  - '@voidzero-dev/vite-plus-win32-arm64-msvc@1.8.0'
+  - '@voidzero-dev/vite-plus-win32-x64-msvc@1.8.0'
+  - vite-plus@1.8.0
+
+# Remove once upstream propagates successful audio fallback errors to audioError and the warning policy.
+patchedDependencies:
+  hyperframes@0.9.28: patches/hyperframes@0.9.28.patch
