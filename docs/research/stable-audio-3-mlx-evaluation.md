@@ -16,12 +16,12 @@
 
 Stability AI の公式リポジトリは `optimized/mlx` を Apple Silicon / Metal GPU (MLX) 用ランタイムとして案内し、PyTorch、Transformers、stable-audio-tools をランタイム依存としない実装と説明している。CLI のモデル指定と重みの配布元は次の通り。[公式 optimized runtime 一覧](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/README.md) [公式 MLX README](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/README.md) [公式重みマニフェスト](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/scripts/weights.py)
 
-| 用途 | MLX CLI の `--dit` | DiT 重みファイル | Codec | 公式ドキュメント上のモデル規模/最大尺 |
-|---|---|---|---|---|
-| 音楽 | `sm-music` | `MLX/dit_sm-music_f16.npz` | SAME-S (`same_s_*_f32.npz`) | 50M DiT block、Small モデル 120 秒まで |
-| 効果音 | `sm-sfx` | `MLX/dit_sm-sfx_f16.npz` | SAME-S (`same_s_*_f32.npz`) | 50M DiT block、Small モデル 120 秒まで |
-| 高品質音楽 | `medium` | `MLX/dit_medium_f16.npz` | SAME-L (`same_l_*_f32.npz`) | 1.4B DiT、Medium モデル 380 秒まで |
-| 共有テキストエンコーダー | — | `MLX/t5gemma_f16.npz` | — | T5Gemma、全モデル共通 |
+| 用途                     | MLX CLI の `--dit` | DiT 重みファイル           | Codec                       | 公式ドキュメント上のモデル規模/最大尺  |
+| ------------------------ | ------------------ | -------------------------- | --------------------------- | -------------------------------------- |
+| 音楽                     | `sm-music`         | `MLX/dit_sm-music_f16.npz` | SAME-S (`same_s_*_f32.npz`) | 50M DiT block、Small モデル 120 秒まで |
+| 効果音                   | `sm-sfx`           | `MLX/dit_sm-sfx_f16.npz`   | SAME-S (`same_s_*_f32.npz`) | 50M DiT block、Small モデル 120 秒まで |
+| 高品質音楽               | `medium`           | `MLX/dit_medium_f16.npz`   | SAME-L (`same_l_*_f32.npz`) | 1.4B DiT、Medium モデル 380 秒まで     |
+| 共有テキストエンコーダー | —                  | `MLX/t5gemma_f16.npz`      | —                           | T5Gemma、全モデル共通                  |
 
 公式モデル README は Small 音楽/SFX を 433M パラメータ、Medium を 1.4B パラメータと記載する一方、MLX README は Small を「50M block」と表記する。単位・数え方が明示されていないため、この2つを同一指標と見なしていない。MLX ランタイムが取得する正確な成果物は `weights.py` の上記ファイル名と Hugging Face リビジョン SHA で識別する。[公式モデル README](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/README.md) [公式 MLX README](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/README.md) [公式重みマニフェスト](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/scripts/weights.py)
 
@@ -35,17 +35,17 @@ Stability AI の公式リポジトリは `optimized/mlx` を Apple Silicon / Met
 
 以下は Hugging Face の `tree` API が返すファイル `size`（byte）を、確認時リビジョン SHA で取得した値。GB は 10^9 byte、GiB は 2^30 byte。共有 T5Gemma、SAME codec を重複計上していない。[Hugging Face 固定リビジョン tree API](https://huggingface.co/api/models/stabilityai/stable-audio-3-optimized/tree/30cb2644da54bfa63275d1bc7f1fa67fc718680f?recursive=true) [公式重みマニフェスト](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/scripts/weights.py)
 
-| 重み | byte | GB | GiB |
-|---|---:|---:|---:|
-| `MLX/t5gemma_f16.npz` (共有) | 567,443,068 | 0.567 | 0.528 |
-| `MLX/dit_sm-music_f16.npz` | 919,193,814 | 0.919 | 0.856 |
-| `MLX/dit_sm-sfx_f16.npz` | 919,193,814 | 0.919 | 0.856 |
-| `MLX/same_s_decoder_f32.npz` (共有) | 218,090,820 | 0.218 | 0.203 |
-| `MLX/same_s_encoder_f32.npz` (共有) | 214,946,620 | 0.215 | 0.200 |
-| `MLX/dit_medium_f16.npz` | 2,907,300,946 | 2.907 | 2.708 |
-| `MLX/same_l_decoder_f32.npz` | 1,704,311,976 | 1.704 | 1.587 |
-| `MLX/same_l_encoder_f32.npz` | 1,704,313,504 | 1.704 | 1.587 |
-| **3モデル合計（ユニーク重み）** | **9,154,794,562** | **9.155** | **8.526** |
+| 重み                                |              byte |        GB |       GiB |
+| ----------------------------------- | ----------------: | --------: | --------: |
+| `MLX/t5gemma_f16.npz` (共有)        |       567,443,068 |     0.567 |     0.528 |
+| `MLX/dit_sm-music_f16.npz`          |       919,193,814 |     0.919 |     0.856 |
+| `MLX/dit_sm-sfx_f16.npz`            |       919,193,814 |     0.919 |     0.856 |
+| `MLX/same_s_decoder_f32.npz` (共有) |       218,090,820 |     0.218 |     0.203 |
+| `MLX/same_s_encoder_f32.npz` (共有) |       214,946,620 |     0.215 |     0.200 |
+| `MLX/dit_medium_f16.npz`            |     2,907,300,946 |     2.907 |     2.708 |
+| `MLX/same_l_decoder_f32.npz`        |     1,704,311,976 |     1.704 |     1.587 |
+| `MLX/same_l_encoder_f32.npz`        |     1,704,313,504 |     1.704 |     1.587 |
+| **3モデル合計（ユニーク重み）**     | **9,154,794,562** | **9.155** | **8.526** |
 
 個別では共有 T5Gemma を含め Small Music = 1,919,674,322 bytes (1.920 GB / 1.787 GiB)、Small SFX も同量、Medium = 6,883,369,494 bytes (6.883 GB / 6.411 GiB)。インストーラー内の `BUNDLE_SIZES` は Medium `5.9 GB` / Small `1.3 GB` と表示するが、マニフェストでは T5Gemma を共有ファイルとして別に足す。ここでは実ファイルサイズ合計を判断値にした。[公式重みマニフェスト](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/scripts/weights.py)
 
@@ -62,22 +62,22 @@ Stability AI の公式リポジトリは `optimized/mlx` を Apple Silicon / Met
 
 `system_profiler SPHardwareDataType`、`sw_vers`、`uname -a`、`df -k .` を実行。個体識別子は記録しない。
 
-| 項目 | 実測値 |
-|---|---|
-| 機種識別子 | MacBookPro18,4 |
-| チップ | Apple M1 Max、CPU 10 core (P 8 + E 2) |
-| メモリ | 32 GB |
-| OS | macOS 27.0.1 (build 26A434)、arm64 |
-| ボリューム容量 | 約 994.66 GB |
-| セットアップ前の空き容量 | 33,842,937,856 bytes (約 33.843 GB / 31.519 GiB)、使用率 97% |
-| 評価完了後の空き容量 | 23,025,364,992 bytes (約 23.03 GB / 21.44 GiB)、使用率 98% |
-| シェルの `python3 --version` | Python 3.15.2 |
-| `uv` | 0.13.7 |
-| Python runtime | 3.11.16 (arm64) |
-| MLX | `mlx==0.32.5`, `mlx-metal==0.32.5` |
-| その他の実行時依存 | `numpy==2.4.6`, `huggingface-hub==2.7.0`, `sentencepiece==0.2.3`, `soundfile==0.14.0`, `pillow==13.0.0` |
-| HF weight revision | `30cb2644da54bfa63275d1bc7f1fa67fc718680f` |
-| Source code revision | `4007b6f2987bcb760626c2b4ae3e3541753984e9` |
+| 項目                         | 実測値                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 機種識別子                   | MacBookPro18,4                                                                                          |
+| チップ                       | Apple M1 Max、CPU 10 core (P 8 + E 2)                                                                   |
+| メモリ                       | 32 GB                                                                                                   |
+| OS                           | macOS 27.0.1 (build 26A434)、arm64                                                                      |
+| ボリューム容量               | 約 994.66 GB                                                                                            |
+| セットアップ前の空き容量     | 33,842,937,856 bytes (約 33.843 GB / 31.519 GiB)、使用率 97%                                            |
+| 評価完了後の空き容量         | 23,025,364,992 bytes (約 23.03 GB / 21.44 GiB)、使用率 98%                                              |
+| シェルの `python3 --version` | Python 3.15.2                                                                                           |
+| `uv`                         | 0.13.7                                                                                                  |
+| Python runtime               | 3.11.16 (arm64)                                                                                         |
+| MLX                          | `mlx==0.32.5`, `mlx-metal==0.32.5`                                                                      |
+| その他の実行時依存           | `numpy==2.4.6`, `huggingface-hub==2.7.0`, `sentencepiece==0.2.3`, `soundfile==0.14.0`, `pillow==13.0.0` |
+| HF weight revision           | `30cb2644da54bfa63275d1bc7f1fa67fc718680f`                                                              |
+| Source code revision         | `4007b6f2987bcb760626c2b4ae3e3541753984e9`                                                              |
 
 この機材は Issue #6 の対象条件「Apple Silicon / 32GB」に合い、M1 Max であることを確認した。Issue 文面が比較対象として挙げる M1 Pro/Max のうち、M1 Pro ではなく Max である。公式 installer の既定 Python 3.11 系を使って動作し、MLX GPU (`mx.default_device() == gpu`) と Metal 利用可 (`mx.metal.is_available() == True`) を確認した。installer の最初の起動は `uv venv --python 3.11` が Python 自動取得禁止設定で失敗したため、既存の uv-managed Python 3.11.16 の絶対パスを指定して再実行した。[公式 MLX README](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/README.md) [公式 installer](https://github.com/Stability-AI/stable-audio-3/blob/4007b6f2987bcb760626c2b4ae3e3541753984e9/optimized/mlx/install.sh)
 
@@ -85,18 +85,18 @@ Stability AI の公式リポジトリは `optimized/mlx` を Apple Silicon / Met
 
 公式 MLX CLI を Python 3.11.16、MLX 0.32.5、同一 seed `42`、既定8 steps、同一モデルごとの固定プロンプトで実行した。各 `done ... wall` は上流 CLI が報告した推論処理の壁時計時間、Realtime は音声尺÷wall、Peak RAM は上流 CLI のステージ別測定値。10秒の初回/直後の2回は別プロセス実行であり、OSコールドブート測定ではない。先行した初回sm-music実行はインストール直後で 3.87 秒、2.58× realtime、1.68 GB peak RAM となり、以降の行はMLX/Metal初期化済み環境での測定値。GPU/Metal kernel cache、OS file cache、温度、電力状態の影響を含む一台での実測なので、他機器の性能保証ではない。
 
-| モデル (`--dit`) | 尺 | 行列内の初回プロセス | 直後の再実行 | Realtime (初回/再実行) | Peak RAM |
-|---|---:|---:|---:|---:|---:|
-| `sm-music` | 10 s | 1.34 s | 1.17 s | 7.47× / 8.57× | 1.68 GB |
-| `sm-music` | 30 s | 1.75 s | — | 17.11× | 1.94 GB |
-| `sm-music` | 120 s | 4.34 s | — | 27.63× | 2.38 GB |
-| `sm-sfx` | 10 s | 1.27 s | 1.17 s | 7.84× / 8.53× | 1.68 GB |
-| `sm-sfx` | 30 s | 1.75 s | — | 17.10× | 1.94 GB |
-| `sm-sfx` | 120 s | 4.36 s | — | 27.54× | 2.38 GB |
-| `medium` | 10 s | 4.41 s | 3.32 s | 2.27× / 3.01× | 3.89 GB |
-| `medium` | 30 s | 5.40 s | — | 5.56× | 3.89 GB |
-| `medium` | 120 s | 14.23 s | — | 8.43× | 5.04 GB |
-| `medium` | 380 s | 52.00 s | — | 7.31× | 4.88 GB |
+| モデル (`--dit`) |    尺 | 行列内の初回プロセス | 直後の再実行 | Realtime (初回/再実行) | Peak RAM |
+| ---------------- | ----: | -------------------: | -----------: | ---------------------: | -------: |
+| `sm-music`       |  10 s |               1.34 s |       1.17 s |          7.47× / 8.57× |  1.68 GB |
+| `sm-music`       |  30 s |               1.75 s |            — |                 17.11× |  1.94 GB |
+| `sm-music`       | 120 s |               4.34 s |            — |                 27.63× |  2.38 GB |
+| `sm-sfx`         |  10 s |               1.27 s |       1.17 s |          7.84× / 8.53× |  1.68 GB |
+| `sm-sfx`         |  30 s |               1.75 s |            — |                 17.10× |  1.94 GB |
+| `sm-sfx`         | 120 s |               4.36 s |            — |                 27.54× |  2.38 GB |
+| `medium`         |  10 s |               4.41 s |       3.32 s |          2.27× / 3.01× |  3.89 GB |
+| `medium`         |  30 s |               5.40 s |            — |                  5.56× |  3.89 GB |
+| `medium`         | 120 s |              14.23 s |            — |                  8.43× |  5.04 GB |
+| `medium`         | 380 s |              52.00 s |            — |                  7.31× |  4.88 GB |
 
 `sm-music` の初回実行前には同環境でMLXを初期化するスモーク生成を行ったため、上表の「行列内の初回」は冷起動ではなく「モデル尺マトリクスでの最初の実行」を指す。インストール直後・モデル用Metal cache構築前の Small Music 10秒は 3.87秒、2.58×、1.68 GBだった。直後の再実行列は同一コマンド・別プロセスでの繰り返しで、モデルを常駐させたwarm推論ではない。SFX 10秒のCLI signal-level valuesは peak 0.220 / RMS 0.010、Mediumは peak 0.935 / RMS 0.111、Musicは peak 0.415 / RMS 0.066。これはレベルの記録であり、音質評価ではない。
 
