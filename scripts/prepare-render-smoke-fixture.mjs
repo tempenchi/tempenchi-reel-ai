@@ -14,27 +14,63 @@ if (!runnerTemp || !testDirectory || !path.isAbsolute(testDirectory)) {
 const runRelative = path.relative(fs.realpathSync(runnerTemp), fs.realpathSync(testDirectory));
 ensurePrivateDirectory(dataRoot);
 const rootRelative = path.relative(fs.realpathSync(testDirectory), fs.realpathSync(dataRoot));
-if (runRelative.startsWith("..") || path.isAbsolute(runRelative) || rootRelative.startsWith("..") || path.isAbsolute(rootRelative)) {
+if (
+  runRelative.startsWith("..") ||
+  path.isAbsolute(runRelative) ||
+  rootRelative.startsWith("..") ||
+  path.isAbsolute(rootRelative)
+) {
   throw new Error("render fixtureはRUNNER_TEMP内のCI_TEST_DIR/worktreeでのみ作成できます");
 }
 const projectDirectory = path.join(dataRoot, "projects", projectId);
-const assetDirectory = path.join(dataRoot, "assets", "ci-render-smoke");
-if (fs.existsSync(projectDirectory) || fs.existsSync(assetDirectory)) {
+const musicDirectory = path.join(dataRoot, "assets", "music");
+const audioDirectory = path.join(dataRoot, "assets", "audio");
+if (
+  fs.existsSync(projectDirectory) ||
+  fs.existsSync(musicDirectory) ||
+  fs.existsSync(audioDirectory)
+) {
   throw new Error("render smoke fixtureがすでに存在します");
 }
 fs.mkdirSync(projectDirectory, { recursive: true });
-fs.mkdirSync(assetDirectory, { recursive: true });
+fs.mkdirSync(musicDirectory, { recursive: true });
+fs.mkdirSync(audioDirectory, { recursive: true });
 const sampleDirectory = path.join(dataRoot, "assets", "samples");
 fs.mkdirSync(sampleDirectory, { recursive: true });
-fs.writeFileSync(path.join(sampleDirectory, "generated-image.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="32" height="64" fill="#345"/><rect x="32" width="32" height="64" fill="#f80"/></svg>\n', { flag: "wx" });
-const silenceFile = path.join(assetDirectory, "silence.wav");
-const generated = spawnSync(
-  "ffmpeg",
-  ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2", "-c:a", "pcm_s16le", silenceFile],
-  { encoding: "utf8" },
+// Keep the artwork and title inside the central crop shared by landscape and portrait.
+fs.writeFileSync(
+  path.join(sampleDirectory, "ci-render-smoke.svg"),
+  '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640"><rect width="640" height="640" fill="#203040"/><circle cx="320" cy="250" r="68" fill="#d4a85c"/><text x="320" y="365" fill="#fff" font-family="sans-serif" font-size="26" text-anchor="middle">CI audio render</text></svg>\n',
+  { flag: "wx" },
 );
-if (generated.error || generated.status !== 0) {
-  throw new Error(`短尺の無音fixtureを生成できません: ${generated.stderr ?? generated.error}`);
+for (const [directory, name, frequency, duration] of [
+  [musicDirectory, "ci-render-smoke-music.wav", 220, 2],
+  [audioDirectory, "ci-render-smoke-narration.wav", 880, 2],
+  [audioDirectory, "ci-render-smoke-sfx.wav", 1760, 1],
+]) {
+  const generated = spawnSync(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      `sine=frequency=${frequency}:sample_rate=44100:duration=${duration}`,
+      "-ac",
+      "2",
+      "-c:a",
+      "pcm_s16le",
+      path.join(directory, name),
+    ],
+    { encoding: "utf8" },
+  );
+  if (generated.error || generated.status !== 0) {
+    throw new Error(
+      `短尺の音声fixtureを生成できません (${name}): ${generated.stderr ?? generated.error}`,
+    );
+  }
 }
 const plan = {
   schemaVersion: 1,
@@ -46,7 +82,7 @@ const plan = {
     {
       id: "smoke-scene",
       type: "image",
-      asset: "assets/samples/generated-image.svg",
+      asset: "assets/samples/ci-render-smoke.svg",
       durationFrames: 60,
       transitionOut: { type: "cut", durationFrames: 0 },
       framing: { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } },
@@ -54,6 +90,24 @@ const plan = {
       captions: [{ text: "CI smoke frame", startFrame: 0, durationFrames: 60 }],
     },
   ],
-  audio: { music: { asset: "assets/ci-render-smoke/silence.wav", volume: 1 }, voice: null, sfx: [] },
+  audio: {
+    music: { asset: "assets/music/ci-render-smoke-music.wav", volume: 0.15 },
+    voice: {
+      asset: "assets/audio/ci-render-smoke-narration.wav",
+      durationFrames: 60,
+      volume: 0.75,
+    },
+    sfx: [
+      {
+        asset: "assets/audio/ci-render-smoke-sfx.wav",
+        startFrame: 30,
+        durationFrames: 15,
+        volume: 0.5,
+      },
+    ],
+  },
 };
-fs.writeFileSync(path.join(projectDirectory, "edit-plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+fs.writeFileSync(
+  path.join(projectDirectory, "edit-plan.json"),
+  `${JSON.stringify(plan, null, 2)}\n`,
+);
