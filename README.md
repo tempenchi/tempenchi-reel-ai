@@ -63,6 +63,44 @@ pnpm run edit <作品名>
 
 作品フォルダーを作成し、`edit-plan.json`を用意してから実行してください。素材の追加は編集画面から行えます。編集計画を保存してからプレビューし、`validate`、`build`、`check`、`render`、`verify`の順に確認します。レンダー後は解像度、FPS、尺、映像・音声ストリームを検査し、代表フレームも目視してください。PNG/JPEG/WebPの縮小プレビュー、動画proxy、タイムラインサムネイル、VOICEVOX Engineの展開データはキャッシュディレクトリに保存され、削除しても必要時に再生成されます。
 
+## Stable AudioによるローカルBGM/SFX生成
+
+Stable Audio MLXは任意機能で、Apple Silicon搭載macOS 15以降で動作します。Python 3.11と10 GiB以上の空き容量が必要です。最初に`mise run music status`で状態を確認し、未導入なら`mise run music install`を実行します。インストール時にはStability AI Community LicenseとGemma Termsを自分で確認し、明示確認の`DOWNLOAD`を入力した場合にだけ、固定版ランタイムとSmall Music/SFXの重み約2.9 GBを取得します。この入力はライセンスへの同意や商用利用資格の確認・登録を代行しません。インストールにはネットワークが必要ですが、インストール済み重みを使う生成処理はローカルで行い、クラウドへ自動フォールバックしません。
+
+```sh
+mise run music status
+mise run music install
+mise run music status
+mise run music generate --kind bgm --prompt "Soft ambient piano with warm sustained strings, instrumental, no vocals" --duration 5 --model sm-music --seed 42 --output assets/music/intro.wav
+```
+
+生成には`--kind`、`--prompt`、`--duration`、`--model`、`--seed`、`--output`が必要です。モデルは`sm-music`（BGM、最大120秒）、`sm-sfx`（SFX、最大120秒）、`medium`（BGM、最大380秒）から選びます。現在の`install`は`sm-music`と`sm-sfx`のみを取得し、`medium`重みの取得手順はCLIにありません。Mediumを選んでも重みがなければエラーで停止し、代替サービスへ送信しません。`music status`の重み確認もSmall用ファイルだけが対象です。
+
+生成後はWAVを実際に試聴し、同じ場所にできるJSON sidecarのprompt、model revision、seed、`licenses[]`各要素のライセンスURL/版/`confirmation_status`、SHA-256、開示フラグを確認します。各ライセンスの`licenses[].confirmation_status`は`not_recorded`であり、ライセンス適格性の自動判定・保証ではありません。再生環境の例は`afplay assets/music/intro.wav`です。生成CLIの出力先はソースcheckoutの`assets/`ですが、編集計画とレンダーはユーザーデータ領域の`assets/`を使います。採用する音源とsidecarをユーザーデータ領域へ一意な名前でコピーし、WAVとJSONの両方がコピー元と一致することを検証してから、作品の`edit-plan.json`で`audio.music.asset`を実際の`DEST_NAME`に置き換えた`assets/music/<DEST_NAME>.wav`に設定します。事前確認は既存パスを検出し、コピー後の存在・通常ファイル・byte一致確認は`cp -n`のスキップや競合を検出します。どちらかの検証に失敗したら停止し、編集計画を更新しません。SFXの場合は`assets/audio/`へコピーし、既存スキーマの`audio.sfx`へ整数フレームの開始位置と尺を設定してください。BGMは`durationFrames`を省略すると作品尺になり、現行スキーマにループ指定はありません。
+
+```sh
+set -eu
+DATA_DIR="${VIDEO_STUDIO_DATA_DIR:-$HOME/Library/Application Support/Video Studio}"
+mkdir -p "$DATA_DIR/assets/music"
+DEST_NAME="intro-$(date +%Y%m%d-%H%M%S)-$$"
+DEST_WAV="$DATA_DIR/assets/music/$DEST_NAME.wav"
+DEST_JSON="$DATA_DIR/assets/music/$DEST_NAME.json"
+if [ -e "$DEST_WAV" ] || [ -L "$DEST_WAV" ] || [ -e "$DEST_JSON" ] || [ -L "$DEST_JSON" ]; then
+  printf '音源またはsidecarが既にあります。上書きせず停止します: %s\n' "$DEST_NAME" >&2
+  exit 1
+fi
+cp -n assets/music/intro.wav "$DEST_WAV"
+cp -n assets/music/intro.json "$DEST_JSON"
+if [ ! -f "$DEST_WAV" ] || [ -L "$DEST_WAV" ] || ! cmp -s assets/music/intro.wav "$DEST_WAV" || [ ! -f "$DEST_JSON" ] || [ -L "$DEST_JSON" ] || ! cmp -s assets/music/intro.json "$DEST_JSON"; then
+  printf 'WAVとsidecarのコピーを検証できません。編集計画は更新せず停止します: %s\n' "$DEST_NAME" >&2
+  exit 1
+fi
+```
+
+その後、いつもの順に編集計画を更新・試聴確認し、`pnpm run validate <作品名>`、`pnpm run build <作品名>`、`pnpm run check <作品名>`、`pnpm run render <作品名>`、`pnpm run verify <作品名>`を実行します。レンダー前にStable AudioのMLXプロセスが終了していることを確認し、レンダー出力は`ffprobe`と代表フレームで確認してください。生成、試聴、編集計画、レンダーの判断記録とライセンス証拠の保存方針は[音声素材運用・ライセンス記録](docs/research/audio-asset-strategy.md)を参照してください。
+
+Stable Audio APIとElevenLabs Music APIは将来の候補であり、導入には別Issueでの検討が必要です。現在の運用でこれらへ音源やプロンプトを送信することはありません。
+
 ## 任意の音声機能
 
 VOICEVOX、AivisSpeech、Whisper、ElevenLabsは任意の補助機能です。利用できない場合も基本の編集・ビルド・レンダーは動作します。ElevenLabsを使う場合は、プロセス環境に`ELEVENLABS_API_KEY`を設定します。キーはソースコードや編集計画へ記録しないでください。
