@@ -168,6 +168,7 @@
   const captionPlanMeasurementWaiters = new Map<number, (succeeded: boolean) => void>();
   const settledCaptionPlanMeasurements = new Map<number, boolean>();
   let pendingCaptionEdits: Array<() => void> = [];
+  const pendingInspectorEdits = new Set<Promise<void>>();
   let applyingPendingCaptionEdits = false;
   let saveAfterCaptionMeasurement = false;
   let selectedAsset = $state<AssetCatalogEntry | undefined>(undefined);
@@ -1488,6 +1489,11 @@
     });
   }
 
+  function trackInspectorEdit(edit: Promise<void>): void {
+    pendingInspectorEdits.add(edit);
+    void edit.finally(() => pendingInspectorEdits.delete(edit));
+  }
+
   function addSelectedAsset(assetPath: string, trackId?: string): void {
     if (!plan || !history || busyHistory || !selectedAssetMetadata || selectedAssetMetadata.asset !== assetPath) return;
     if (captionPlanMeasurementRequest) {
@@ -1724,6 +1730,13 @@
 
   async function savePlan(): Promise<void> {
     if (busyHistory) return;
+    const activeElement = document.activeElement;
+    if (activeElement instanceof HTMLElement && activeElement.closest(".inspector-dock")) {
+      activeElement.blur();
+    }
+    while (pendingInspectorEdits.size > 0) {
+      await Promise.all(pendingInspectorEdits);
+    }
     if (captionPlacementRequest) {
       settleCaptionPlacementMeasurement(captionPlacementRequest.requestId, false);
       captionPlacementRequest = undefined;
@@ -2331,7 +2344,7 @@
           editingDisabled={busyHistory}
           assetPreviewActive={previewMode === "asset"}
           sourceDurationFrames={selectedItemSourceDurationFrames}
-          onSetDurationFrames={resizeTimelineItemFromUi}
+          onSetDurationFrames={(itemId, frames) => trackInspectorEdit(resizeTimelineItemFromUi(itemId, frames))}
           onSetPlaybackSpeed={updateMediaPlaybackSpeed}
           onSetPitchPreservation={updateMediaPitchPreservation}
           onSetTransitionType={updateTransitionType}
@@ -2342,8 +2355,8 @@
           onSetEffectSettings={updateEffectSettings}
           onEffectSettingsError={setEffectSettingsError}
           onDeleteItem={deleteSelectedTimelineItem}
-          onSetSourceStartFrame={updateMediaSourceStart}
-          onSetSourceEndFrame={updateMediaSourceEnd}
+          onSetSourceStartFrame={(itemId, frame) => trackInspectorEdit(updateMediaSourceStart(itemId, frame))}
+          onSetSourceEndFrame={(itemId, frame) => trackInspectorEdit(updateMediaSourceEnd(itemId, frame))}
           onSetAudioFadeFrames={updateAudioFade}
           onAddAudioGainPoint={addAudioGainPoint}
           onUpdateAudioGainPoint={updateAudioGainPoint}

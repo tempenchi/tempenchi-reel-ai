@@ -2191,6 +2191,41 @@ it("saves the current draft with Cmd+S, including while editing the title", asyn
   await view.close();
 });
 
+it("waits for inspector duration validation before saving with Cmd+S", async () => {
+  const initialPlan = sampleVideoPlan();
+  let savedPlan: EditPlanV2 | undefined;
+  const api: EditorPlanApi = {
+    load: async () => snapshot(initialPlan),
+    save: async (plan, revision) => {
+      savedPlan = structuredClone(plan);
+      return snapshot(plan, `${revision}-saved`);
+    },
+    preview: async () => "<html></html>",
+  };
+  const view = render(api);
+  await settle();
+  view.target.querySelector<HTMLElement>("[data-item-id='video-one']")!.click();
+  await settle();
+  const duration = view.target.querySelector<HTMLInputElement>(
+    "[data-testid='item-duration-frames']",
+  )!;
+  duration.focus();
+  duration.value = "20";
+  duration.dispatchEvent(new Event("change", { bubbles: true }));
+
+  const event = new KeyboardEvent("keydown", {
+    key: "s",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  duration.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  await settle();
+  expect(savedPlan?.items.find((item) => item.id === "video-one")?.durationFrames).toBe(20);
+  await view.close();
+});
+
 it("keeps editor shortcuts working from the preview iframe and preserves its editing guards", async () => {
   const api: EditorPlanApi = {
     load: async () => snapshot(),
