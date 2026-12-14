@@ -123,8 +123,18 @@
   );
   let revision = $state("");
   let title = $state("");
+  let exportStartSeconds = $state(0);
+  let exportEndSeconds = $state(0);
   const durationFrames = $derived.by(() =>
     plan?.items.reduce((maxEnd, item) => Math.max(maxEnd, item.startFrame + item.durationFrames), 0) ?? 0,
+  );
+  const exportDurationSeconds = $derived(durationFrames / (plan?.fps ?? 30));
+  const exportRangeValid = $derived(
+    Number.isFinite(exportStartSeconds) &&
+      Number.isFinite(exportEndSeconds) &&
+      exportStartSeconds >= 0 &&
+      exportEndSeconds > exportStartSeconds &&
+      exportEndSeconds <= exportDurationSeconds,
   );
   let soloTrackIds = $state<string[]>([]);
   const activeSoloTrackIds = $derived.by(() => {
@@ -1889,6 +1899,8 @@
   async function openExport(): Promise<void> {
     clearExportTimer();
     exportOpen = true;
+    exportStartSeconds = 0;
+    exportEndSeconds = durationFrames / (plan?.fps ?? 30);
     exportMessage = "";
     exportPollAttempts = 0;
     try {
@@ -1913,6 +1925,10 @@
 
   async function startExport(): Promise<void> {
     if (!exportAspects.length || exportBusy || !history) return;
+    if (!exportRangeValid) {
+      exportMessage = "書き出し範囲は動画尺内で、開始秒より後の終了秒を指定してください";
+      return;
+    }
     exportBusy = true;
     exportMessage = "";
     try {
@@ -1942,6 +1958,7 @@
         revision,
         aspects: policies,
         observedOutputs: Object.fromEntries(exportAspects.map((aspect) => [aspect, outputs[aspect].exists])),
+        range: { startSeconds: exportStartSeconds, endSeconds: exportEndSeconds },
       });
       exportJob = parseRenderJob(started.job);
       exportPollAttempts = 0;
@@ -2182,8 +2199,14 @@
               <label><input type="checkbox" checked={exportAspects.includes(aspect as Aspect)} onchange={(event) => toggleExportAspect(aspect as Aspect, event.currentTarget.checked)} />{aspect === "landscape" ? "横 16:9" : "縦 9:16"}</label>
             {/each}
           </fieldset>
+          <fieldset class="export-range" disabled={exportBusy}>
+            <legend>書き出す範囲（秒）</legend>
+            <label>開始 <input aria-label="書き出し開始秒" type="number" min="0" max={exportEndSeconds} step={1 / (plan?.fps ?? 30)} bind:value={exportStartSeconds} /> 秒</label>
+            <label>終了 <input aria-label="書き出し終了秒" type="number" min={exportStartSeconds + 1 / (plan?.fps ?? 30)} max={exportDurationSeconds} step={1 / (plan?.fps ?? 30)} bind:value={exportEndSeconds} /> 秒</label>
+            <span>全尺: {exportDurationSeconds.toFixed(2)} 秒</span>
+          </fieldset>
           <p class="export-hint">未保存の編集は開始前に保存します。既存ファイルがある場合は画角ごとに上書きを確認します。</p>
-          <button class="export-button" type="button" disabled={!exportAspects.length || exportBusy} onclick={startExport}>{exportBusy ? "準備中…" : "書き出し開始"}</button>
+          <button class="export-button" type="button" disabled={!exportAspects.length || !exportRangeValid || exportBusy} onclick={startExport}>{exportBusy ? "準備中…" : "書き出し開始"}</button>
         {/if}
         {#if exportMessage}<p class="error" role="alert">{exportMessage}</p>{/if}
         {#if exportJob}
@@ -2501,6 +2524,11 @@
   .export-aspects legend { padding: 0 5px; color: #c5ccc1; font-size: 12px; }
   .export-aspects label { display: inline-flex; align-items: center; gap: 8px; color: #e2e8dc; font-size: 13px; }
   .export-aspects input { width: auto; accent-color: #b8eb70; }
+  .export-range { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 0; border: 1px solid #30382c; border-radius: 6px; padding: 12px; }
+  .export-range legend { padding: 0 5px; color: #c5ccc1; font-size: 12px; }
+  .export-range label { display: grid; gap: 4px; color: #e2e8dc; font-size: 12px; }
+  .export-range input { width: 100px; border: 1px solid #394237; border-radius: 4px; padding: 6px; background: #111510; color: inherit; font: inherit; }
+  .export-range span { color: #9da69a; font-size: 11px; }
   .export-hint, .cleanup-state { color: #9da69a; font-size: 12px; line-height: 1.6; }
   .export-job-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 18px; }
   .export-job-heading span { overflow-wrap: anywhere; color: #9da69a; font-size: 10px; }
