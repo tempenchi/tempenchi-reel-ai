@@ -308,11 +308,38 @@
 
   function handleEditorKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.repeat || event.isComposing) return;
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "s"
+    ) {
+      event.preventDefault();
+      void savePlan();
+      return;
+    }
+
     const target = event.target as HTMLElement | null;
     if (
       target?.nodeType === 1 &&
       (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']"))
     ) return;
+
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.key === "Backspace" || event.key === "Delete") {
+        if (!selectedItemId) return;
+        event.preventDefault();
+        deleteSelectedTimelineItem();
+        return;
+      }
+      if (event.key.toLowerCase() === "s") {
+        const selected = plan?.items.find((item) => item.id === selectedItemId);
+        if (!selectedItemId || (selected?.type !== "video" && selected?.type !== "audio")) return;
+        event.preventDefault();
+        splitTimelineItemFromUi(selectedItemId, playheadFrame);
+        return;
+      }
+    }
 
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "w") {
       event.preventDefault();
@@ -2102,6 +2129,9 @@
           <dl>
             <dt><kbd>Space</kbd></dt><dd>プレビュー再生 / 停止</dd>
             <dt><kbd>W</kbd></dt><dd>タイムラインの先頭へ移動</dd>
+            <dt><kbd>Backspace</kbd> / <kbd>Delete</kbd></dt><dd>選択クリップを削除</dd>
+            <dt><kbd>S</kbd></dt><dd>選択クリップを再生ヘッド位置で分割</dd>
+            <dt><kbd>⌘ S</kbd></dt><dd>保存</dd>
             <dt><kbd>⌘ Z</kbd></dt><dd>元に戻す</dd>
             <dt><kbd>⌘ ⇧ Z</kbd></dt><dd>やり直す</dd>
           </dl>
