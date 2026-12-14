@@ -1737,6 +1737,7 @@
     while (pendingInspectorEdits.size > 0) {
       await Promise.all(pendingInspectorEdits);
     }
+    if (busyHistory) return;
     if (captionPlacementRequest) {
       settleCaptionPlacementMeasurement(captionPlacementRequest.requestId, false);
       captionPlacementRequest = undefined;

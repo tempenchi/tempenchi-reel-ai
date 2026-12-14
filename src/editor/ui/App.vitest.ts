@@ -2193,11 +2193,11 @@ it("saves the current draft with Cmd+S, including while editing the title", asyn
 
 it("waits for inspector duration validation before saving with Cmd+S", async () => {
   const initialPlan = sampleVideoPlan();
-  let savedPlan: EditPlanV2 | undefined;
+  const savedPlans: EditPlanV2[] = [];
   const api: EditorPlanApi = {
     load: async () => snapshot(initialPlan),
     save: async (plan, revision) => {
-      savedPlan = structuredClone(plan);
+      savedPlans.push(structuredClone(plan));
       return snapshot(plan, `${revision}-saved`);
     },
     preview: async () => "<html></html>",
@@ -2221,8 +2221,17 @@ it("waits for inspector duration validation before saving with Cmd+S", async () 
   });
   duration.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(true);
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "s",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
   await settle();
-  expect(savedPlan?.items.find((item) => item.id === "video-one")?.durationFrames).toBe(20);
+  expect(savedPlans).toHaveLength(1);
+  expect(savedPlans[0]?.items.find((item) => item.id === "video-one")?.durationFrames).toBe(20);
   await view.close();
 });
 
