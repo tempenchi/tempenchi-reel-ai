@@ -32,6 +32,8 @@
     setTransitionAudioCrossfade,
     setTransitionTargetTrack,
     setTransitionType,
+    timelineGapAt,
+    trimTimelineGap,
     unlinkTimelineItem,
     type EditIdKind,
   } from "../shared/timeline-edit-operations";
@@ -338,6 +340,12 @@
         if (!selectedItemId || (selected?.type !== "video" && selected?.type !== "audio")) return;
         event.preventDefault();
         splitTimelineItemFromUi(selectedItemId, playheadFrame);
+        return;
+      }
+      if (event.key.toLowerCase() === "t") {
+        if (!plan || busyHistory || !timelineGapAt(plan, playheadFrame)) return;
+        event.preventDefault();
+        trimGapFromUi(playheadFrame);
         return;
       }
     }
@@ -1407,6 +1415,10 @@
     applyTimelineEdit(() => splitTimelineItem(plan!, itemId, frame, createEditId));
   }
 
+  function trimGapFromUi(frame: number): void {
+    applyTimelineEdit(() => trimTimelineGap(plan!, frame));
+  }
+
   async function resizeTimelineItemFromUi(
     itemId: string,
     durationFrames: number,
@@ -2407,6 +2419,7 @@
       onAddEffect={addEffect}
       onAddTransition={addTransition}
       onSplitItem={splitTimelineItemFromUi}
+      onTrimGap={trimGapFromUi}
       onLinkItems={linkTimelineItemsFromUi}
       onUnlinkItem={unlinkTimelineItemFromUi}
       onSeek={(frame, mode) => seekToFrame(frame, mode)}

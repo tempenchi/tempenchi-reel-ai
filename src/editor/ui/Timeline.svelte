@@ -13,6 +13,7 @@
     legacyLayerSplitPreservesEffectScope,
     legacyLayerSplitPreservesVisibility,
     resolveTimelineMoveItems,
+    timelineGapAt,
   } from "../shared/timeline-edit-operations";
 
   interface Props {
@@ -42,6 +43,7 @@
     onAddEffect?: (itemId: string) => void;
     onAddTransition?: (outgoingItemId: string) => void;
     onSplitItem?: (itemId: string, frame: number) => void;
+    onTrimGap?: (frame: number) => void;
     onToggleAudioTrackMute?: (trackId: string) => void;
     audioGainResetVersion?: number;
     onToggleLock?: (trackId: string) => void;
@@ -97,6 +99,7 @@
     onAddEffect,
     onAddTransition,
     onSplitItem,
+    onTrimGap,
     onToggleAudioTrackMute,
     audioGainResetVersion = 0,
     onToggleLock,
@@ -306,6 +309,7 @@
       })
     );
   });
+  const canTrimGap = $derived(!editingDisabled && Boolean(onTrimGap) && Boolean(timelineGapAt(plan, playheadFrame)));
   const durationSeconds = $derived(durationFrames / plan.fps);
   const baseScale = $derived(
     durationSeconds > 0 && durationSeconds < minimumTrackWidth / pixelsPerSecond
@@ -740,6 +744,7 @@
         onclick={() => selectedSplitItem && canAddEffect && onAddEffect?.(selectedSplitItem.id)}
       >エフェクトを追加</button>
       <button type="button" data-testid="split-clip" disabled={editingDisabled || !canSplitSelectedItem} onclick={() => selectedItemId && onSplitItem?.(selectedItemId, playheadFrame)}>選択を分割</button>
+      <button type="button" data-testid="trim-gap" disabled={!canTrimGap} onclick={() => onTrimGap?.(playheadFrame)}>空白区間を切り詰め</button>
     </div>
     <div class="link-controls" aria-label="アイテムリンク操作">
       <button type="button" disabled={editingDisabled || selectedItemIds.length < 2} onclick={() => onLinkItems?.(selectedItemIds)}>リンク</button>
