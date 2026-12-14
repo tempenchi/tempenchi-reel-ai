@@ -468,6 +468,49 @@ export function splitTimelineItem(
   return validateTimelineEdit(next, plan);
 }
 
+/** Return the empty timeline interval containing a frame, if one exists. */
+export function timelineGapAt(
+  plan: EditPlanV2,
+  frame: number,
+): { startFrame: number; endFrame: number } | undefined {
+  assertFrame(frame, "空白区間の位置");
+  if (
+    plan.items.some(
+      (item) => frame >= item.startFrame && frame < item.startFrame + item.durationFrames,
+    )
+  ) {
+    return undefined;
+  }
+  const startFrame = plan.items.reduce(
+    (end, item) =>
+      item.startFrame + item.durationFrames <= frame
+        ? Math.max(end, item.startFrame + item.durationFrames)
+        : end,
+    0,
+  );
+  const endFrame = plan.items.reduce(
+    (start, item) => (item.startFrame > frame ? Math.min(start, item.startFrame) : start),
+    Number.POSITIVE_INFINITY,
+  );
+  return Number.isFinite(endFrame) && endFrame > frame && frame >= startFrame
+    ? { startFrame, endFrame }
+    : undefined;
+}
+
+/** Remove the part of the gap from the playhead to the next item and ripple later items left. */
+export function trimTimelineGap(plan: EditPlanV2, frame: number): EditPlanV2 {
+  const gap = timelineGapAt(plan, frame);
+  if (!gap) throw new Error("シーク位置に空白区間がありません。");
+  const delta = gap.endFrame - frame;
+  const shifted = plan.items.filter((item) => item.startFrame >= gap.endFrame);
+  assertItemsUnlocked(plan, shifted);
+  const next = structuredClone(plan);
+  for (const item of next.items) {
+    if (item.startFrame >= gap.endFrame) item.startFrame -= delta;
+  }
+  return validateTimelineEdit(next, plan);
+}
+
 export interface MoveTimelineItemOptions {
   startFrame: number;
   trackId?: string;

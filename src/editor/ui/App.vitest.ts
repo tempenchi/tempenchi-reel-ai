@@ -2159,6 +2159,34 @@ it("deletes the selected clip with Backspace or Delete and splits it with S", as
   await deleteView.close();
 });
 
+it("trims the empty interval at the playhead with T", async () => {
+  const fixture = sampleVideoPlan();
+  fixture.items.push({
+    ...structuredClone(fixture.items[0]!),
+    id: "video-two",
+    startFrame: 60,
+  });
+  const api: EditorPlanApi = {
+    load: async () => snapshot(fixture),
+    save: async (plan) => snapshot(plan),
+    preview: async () => "<html></html>",
+  };
+  const view = render(api);
+  await settle();
+  const playhead = view.target.querySelector<HTMLInputElement>("[data-testid='playhead-slider']")!;
+  playhead.value = "45";
+  playhead.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  const event = new KeyboardEvent("keydown", { key: "t", bubbles: true, cancelable: true });
+  window.dispatchEvent(event);
+  flushSync();
+  expect(event.defaultPrevented).toBe(true);
+  expect(
+    view.target.querySelector<HTMLElement>("[data-item-id='video-two']")?.dataset.startFrame,
+  ).toBe("45");
+  await view.close();
+});
+
 it("saves the current draft with Cmd+S, including while editing the title", async () => {
   const savedPlans: EditPlanV2[] = [];
   const api: EditorPlanApi = {

@@ -18,6 +18,8 @@ import {
   resizeTimelineItem,
   snapTimelineFrame,
   splitTimelineItem,
+  timelineGapAt,
+  trimTimelineGap,
   setLegacySceneTransition,
   setTransitionDuration,
   setTransitionAudioCrossfade,
@@ -75,6 +77,27 @@ function plan(): EditPlanV2 {
     ],
   });
 }
+
+it("trims the gap from the playhead and ripples every later timeline item", () => {
+  const fixture = plan();
+  fixture.items.push({
+    id: "later-effect",
+    trackId: "effects",
+    type: "effect",
+    startFrame: 180,
+    durationFrames: 30,
+    settings: { effectType: "blur", parameters: {} },
+  });
+  fixture.tracks.push({ id: "effects", type: "effect", order: 3, visible: true, locked: false });
+
+  expect(timelineGapAt(fixture, 75)).toEqual({ startFrame: 60, endFrame: 90 });
+  const trimmed = trimTimelineGap(fixture, 75);
+  expect(trimmed.items.find((item) => item.id === "caption-one")?.startFrame).toBe(75);
+  expect(trimmed.items.find((item) => item.id === "later-effect")?.startFrame).toBe(165);
+  expect(fixture.items.find((item) => item.id === "caption-one")?.startFrame).toBe(90);
+  expect(timelineGapAt(fixture, 60)).toEqual({ startFrame: 60, endFrame: 90 });
+  expect(timelineGapAt(fixture, 90)).toBeUndefined();
+});
 
 function nativeTransitionPlan(
   overlapFrames = 0,
