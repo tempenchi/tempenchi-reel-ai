@@ -513,6 +513,14 @@ it("saves the current draft before preflight and starts with the saved revision"
     flushSync();
     view.target.querySelector<HTMLButtonElement>(".topbar .export-button")?.click();
     await settle();
+    const rangeStart = view.target.querySelector<HTMLInputElement>("[aria-label='書き出し開始秒']");
+    const rangeEnd = view.target.querySelector<HTMLInputElement>("[aria-label='書き出し終了秒']");
+    if (!rangeStart || !rangeEnd) throw new Error("書き出し範囲入力欄が見つかりません");
+    rangeStart.value = "0.2";
+    rangeStart.dispatchEvent(new Event("input", { bubbles: true }));
+    rangeEnd.value = "0.8";
+    rangeEnd.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
     view.target.querySelector<HTMLButtonElement>(".export-dialog .export-button")?.click();
     await settle();
     expect(saveRevision).toBe("revision-1");
@@ -521,6 +529,7 @@ it("saves the current draft before preflight and starts with the saved revision"
     expect(preflight?.body?.revision).toBe("revision-2");
     expect(start?.body?.revision).toBe("revision-2");
     expect(start?.body?.aspects).toEqual({ landscape: "overwrite", portrait: "overwrite" });
+    expect(start?.body?.range).toEqual({ startSeconds: 0.2, endSeconds: 0.8 });
     expect(confirmations).toBe(2);
     expect(view.target.textContent).toContain("完了");
   } finally {

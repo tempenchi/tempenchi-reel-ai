@@ -113,6 +113,16 @@ it("serializes same-project requests and cancels only the active job", async () 
       body: JSON.stringify({ revision, aspects: { landscape: "skip", portrait: "skip" } }),
     });
     assert.equal(allSkipped.status, 400);
+    const invalidRange = await fetch(`${origin}/api/render-jobs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        revision,
+        aspects: { landscape: "overwrite" },
+        range: { startSeconds: 0.8, endSeconds: 0.4 },
+      }),
+    });
+    assert.equal(invalidRange.status, 400);
     fs.writeFileSync(outputFiles[0], "concurrent output");
     const outputRace = await fetch(`${origin}/api/render-jobs`, {
       method: "POST",
@@ -129,6 +139,7 @@ it("serializes same-project requests and cancels only the active job", async () 
       revision,
       aspects: { landscape: "overwrite", portrait: "skip" },
       observedOutputs: { landscape: false, portrait: true },
+      range: { startSeconds: 0.2, endSeconds: 0.8 },
     });
     const [left, right] = await Promise.all([
       fetch(`${origin}/api/render-jobs`, { method: "POST", headers, body }),
@@ -148,6 +159,7 @@ it("serializes same-project requests and cancels only the active job", async () 
     assert.equal(Object.hasOwn(rejected.body.job, "sourcePlan"), false);
     assert.equal(Object.hasOwn(rejected.body.job, "renderPlan"), false);
     assert.equal(accepted.body.job.source, "editor");
+    assert.deepEqual(accepted.body.job.range, { startFrame: 6, endFrame: 24 });
     assert.equal(accepted.body.job.aspects.portrait.status, "skipped");
     assert.equal(accepted.body.job.cleanup.status, "pending");
     const active = await fetch(`${origin}/api/render-jobs/active`, { headers });

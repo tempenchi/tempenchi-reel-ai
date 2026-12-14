@@ -1375,7 +1375,7 @@ export function startEditor(
             projectId,
             body.aspects ?? ["landscape", "portrait"],
             body.revision,
-            { source: "editor", observedOutputs: body.observedOutputs },
+            { source: "editor", observedOutputs: body.observedOutputs, range: body.range },
           );
           if (result.revisionConflict) {
             sendJson(response, 409, {

@@ -370,6 +370,8 @@ export async function startRenderJob(
     if (sourcePlan.id !== projectId)
       throw new Error(`作品フォルダ名と編集計画idが一致しません: ${projectId} != ${sourcePlan.id}`);
     ({ renderPlan } = await prepareRenderPlan(sourcePlan));
+    const range =
+      options.range === undefined ? undefined : resolveRenderRange(options.range, renderPlan);
     revision = crypto.createHash("sha256").update(contents).digest("hex");
     if (expectedRevision !== undefined && expectedRevision !== revision) {
       fs.rmSync(lockFile, { force: true });
@@ -396,6 +398,7 @@ export async function startRenderJob(
       projectId,
       source: options.source === "editor" ? "editor" : "cli",
       revision,
+      ...(range ? { range } : {}),
       status: "queued",
       phase: "queued",
       aspects: Object.fromEntries(
@@ -463,6 +466,34 @@ export async function startRenderJob(
     fs.rmSync(lockFile, { force: true });
     throw error;
   }
+}
+
+function resolveRenderRange(range, renderPlan) {
+  if (
+    !range ||
+    typeof range !== "object" ||
+    Array.isArray(range) ||
+    !Number.isFinite(range.startSeconds) ||
+    !Number.isFinite(range.endSeconds)
+  )
+    throw new Error("書き出し範囲は開始秒と終了秒を指定してください");
+  const startFrame = Math.round(range.startSeconds * renderPlan.fps);
+  const endFrame = Math.round(range.endSeconds * renderPlan.fps);
+  if (
+    range.startSeconds < 0 ||
+    range.endSeconds <= range.startSeconds ||
+    range.endSeconds > renderPlan.durationFrames / renderPlan.fps ||
+    startFrame < 0 ||
+    endFrame > renderPlan.durationFrames ||
+    endFrame <= startFrame
+  )
+    throw new Error("書き出し範囲は動画尺内の開始秒・終了秒を指定してください");
+  if (
+    (startFrame > 0 || endFrame < renderPlan.durationFrames) &&
+    ![24, 25, 30, 60].includes(renderPlan.fps)
+  )
+    throw new Error("部分書き出しは24、25、30、60 FPSの動画に対応しています");
+  return { startFrame, endFrame };
 }
 
 export function publicJob(job) {

@@ -119,6 +119,15 @@ try {
         "1",
         "--quality",
         "standard",
+        ...(state.range &&
+        (state.range.startFrame > 0 || state.range.endFrame < renderPlan.durationFrames)
+          ? [
+              "--start",
+              String(state.range.startFrame / renderPlan.fps),
+              "--end",
+              String(state.range.endFrame / renderPlan.fps),
+            ]
+          : []),
       ],
       { cwd: path.join(workRoot, aspect), stdio: "inherit" },
     );
@@ -128,7 +137,7 @@ try {
     state.phase = `verify:${aspect}`;
     aspectState.phase = "verify";
     persist();
-    verifyRender(renderPlan, aspect, temporaryOutput);
+    verifyRender(renderPlan, aspect, temporaryOutput, state.range);
     if (state.cancelRequested) {
       removeJobArtifact(directory, `${aspect}.partial.mp4`);
       state.status = "cancelled";

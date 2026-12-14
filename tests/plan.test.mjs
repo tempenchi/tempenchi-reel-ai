@@ -283,6 +283,21 @@ test("render verification checks expected frame count and H.264/AAC codecs", asy
     ],
   };
   assert.equal(validateProbeResult(goodProbe, renderPlan, "landscape").frames, 582);
+  const partialProbe = {
+    ...goodProbe,
+    format: { ...goodProbe.format, duration: "18" },
+    streams: [
+      { ...goodProbe.streams[0], nb_read_frames: "540" },
+      goodProbe.streams[1],
+    ],
+  };
+  assert.equal(
+    validateProbeResult(partialProbe, renderPlan, "landscape", "partial.mp4", {
+      startFrame: 30,
+      endFrame: 570,
+    }).frames,
+    540,
+  );
   const silentRenderPlan = { ...renderPlan, audioExpected: false };
   assert.throws(
     () => validateProbeResult(goodProbe, silentRenderPlan, "landscape"),

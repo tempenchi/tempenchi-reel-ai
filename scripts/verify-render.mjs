@@ -15,28 +15,29 @@ function frameRate(value) {
   return den ? num / den : 0;
 }
 
-export function verifyRender(renderPlan, aspect, file = path.join(dataRoot, "output", `${renderPlan.id}-${aspect}.mp4`)) {
+export function verifyRender(renderPlan, aspect, file = path.join(dataRoot, "output", `${renderPlan.id}-${aspect}.mp4`), range = undefined) {
   if (!fs.existsSync(file) || fs.statSync(file).size === 0) throw new Error(`MP4出力がありません: ${file}`);
   const result = probe(file);
-  const summary = validateProbeResult(result, renderPlan, aspect, file);
+  const summary = validateProbeResult(result, renderPlan, aspect, file, range);
   console.log(JSON.stringify(summary));
   return summary;
 }
 
-export function validateProbeResult(result, renderPlan, aspect, file = "output.mp4") {
+export function validateProbeResult(result, renderPlan, aspect, file = "output.mp4", range = undefined) {
   const video = result.streams.find((stream) => stream.codec_type === "video");
   const audio = result.streams.find((stream) => stream.codec_type === "audio");
   const expected = aspect === "landscape" ? { width: 1920, height: 1080 } : { width: 1080, height: 1920 };
   const duration = Number(result.format.duration);
-  const expectedDuration = renderPlan.durationFrames / renderPlan.fps;
+  const expectedFrames = range ? range.endFrame - range.startFrame : renderPlan.durationFrames;
+  const expectedDuration = expectedFrames / renderPlan.fps;
   if (!video) throw new Error(`${aspect}: video streamがありません`);
   if (video.codec_name !== "h264") throw new Error(`${aspect}: video codecが違います (${video.codec_name ?? "unknown"}, expected h264)`);
   if (video.width !== expected.width || video.height !== expected.height) throw new Error(`${aspect}: 解像度が違います (${video.width}x${video.height})`);
   if (Math.abs(frameRate(video.avg_frame_rate) - renderPlan.fps) > 0.001) throw new Error(`${aspect}: FPSが違います (${video.avg_frame_rate})`);
   if (Math.abs(duration - expectedDuration) > 1 / renderPlan.fps) throw new Error(`${aspect}: 尺が違います (${duration}s, expected ${expectedDuration}s)`);
   const frames = Number(video.nb_read_frames);
-  if (!Number.isInteger(frames) || frames !== renderPlan.durationFrames) {
-    throw new Error(`${aspect}: フレーム数が違います (${video.nb_read_frames ?? "unknown"}, expected ${renderPlan.durationFrames})`);
+  if (!Number.isInteger(frames) || frames !== expectedFrames) {
+    throw new Error(`${aspect}: フレーム数が違います (${video.nb_read_frames ?? "unknown"}, expected ${expectedFrames})`);
   }
   if (renderPlan.audioExpected && !audio) throw new Error(`${aspect}: audio streamがありません`);
   if (!renderPlan.audioExpected && audio) throw new Error(`${aspect}: audio streamは不要ですが存在します`);
