@@ -17,9 +17,11 @@ import {
   getLinkedSourceAudioPair,
   legacyWrappersByTimelinePosition,
   nativeTransitionMatchesVisualPair,
+  nativeTransitionDiagnosticMessage,
   parseV2,
   transitionOverlapFrames,
 } from "./edit-plan-v2.js";
+import { hyperFramesAutomationPointCount } from "./audio-automation.js";
 import {
   V1ProjectionError,
   type EditPlanV1Layer,
@@ -137,6 +139,13 @@ export interface RenderAudioClip {
   fadeInFrames?: number;
   fadeOutFrames?: number;
   gainPoints?: AudioGainPointV2[];
+  transitionGainPoints?: AudioGainPointV2[];
+  transitionAudioGroupId?: string;
+}
+
+export interface RenderAudioGroup {
+  id: string;
+  gainPoints: AudioGainPointV2[];
 }
 
 /** HyperFrames 0.9.28 applies a fixed +12 dB ceiling when rendering data-volume.
@@ -153,9 +162,11 @@ export interface RenderPlan {
   captionSpeakers?: Record<string, { label: string; color: string }>;
   visualNodes: VisualRenderNode[];
   transitions?: RenderTransitionNode[];
+  transitionDiagnostics?: V2RenderDiagnostic[];
   effectSegments?: RenderEffectSegment[];
   captions?: CaptionRenderNode[];
   audioClips: RenderAudioClip[];
+  audioGroups?: RenderAudioGroup[];
   audioExpected: boolean;
   hasNativeVisuals: boolean;
   hasNativeItems: boolean;
@@ -167,10 +178,18 @@ export interface V2RenderPlanPartition {
   legacyPlan?: EditPlanV2;
   nativeVisuals: NativeMediaRenderNode[];
   transitions: RenderTransitionNode[];
+  transitionDiagnostics: V2RenderDiagnostic[];
   effectSegments: RenderEffectSegment[];
   hasNativeItems: boolean;
   durationFrames: number;
   legacyStackTrackRange?: { minOrder: number; maxOrder: number };
+}
+
+export interface V2RenderDiagnostic {
+  itemId: string;
+  startFrame: number;
+  durationFrames: number;
+  message: string;
 }
 
 export interface ClipPreviewPlan {
@@ -291,6 +310,14 @@ export function createClipPreviewPlan(
       : selected.type === "effect"
         ? effectPreviewVisuals(plan, selected)
         : [];
+  const transitionAudio =
+    selected.type === "transition" && nativeTransitionMatches.length === 1
+      ? nativeTransitionMatches[0]!
+          .map((visual) => getLinkedSourceAudioPair(plan, visual.id)?.[1])
+          .filter((audio): audio is AudioItemV2 => audio !== undefined)
+      : [];
+  const allAudioEnvelopes =
+    selected.type === "transition" ? linkedAudioTransitionEnvelopes(plan) : new Map();
   const offset =
     contextVisuals.length > 0
       ? Math.min(selected.startFrame, ...contextVisuals.map((item) => item.startFrame))
@@ -299,6 +326,22 @@ export function createClipPreviewPlan(
     withPreviewStart(selected, selected.startFrame - offset),
     ...contextVisuals.map((item) => withPreviewStart(item, item.startFrame - offset)),
     ...(linkedAudio ? [withPreviewStart(linkedAudio, linkedAudio.startFrame - offset)] : []),
+    ...transitionAudio
+      .filter((audio) => audio.id !== linkedAudio?.id)
+      .map((audio) => {
+        const previewAudio = withPreviewStart(audio, audio.startFrame - offset);
+        const envelopes = allAudioEnvelopes.get(audio.id) ?? [];
+        if (envelopes.length > 0 && previewAudio.type === "audio") {
+          previewAudio.settings = structuredClone(audio.settings);
+          previewAudio.settings.previewTransitionGainPoints = transitionAudioGainPoints(
+            audio,
+            envelopes,
+          );
+          delete previewAudio.groupId;
+          delete previewAudio.sourceVideoItemId;
+        }
+        return previewAudio;
+      }),
   ];
   const trackIds = new Set(items.map((item) => item.trackId));
   return {
@@ -437,7 +480,12 @@ function createLegacyClipContext(plan: EditPlanV2, target: Item): ClipPreviewPla
   };
 }
 
-function withPreviewStart(item: Item, startFrame: number, legacyBase = false): Item {
+function withPreviewStart(
+  item: Item,
+  startFrame: number,
+  legacyBase = false,
+  preserveSourceAudioLink = false,
+): Item {
   if (legacyBase && item.type === "video") {
     const { groupId: _groupId, ...video } = item;
     return {
@@ -446,9 +494,12 @@ function withPreviewStart(item: Item, startFrame: number, legacyBase = false): I
       settings: { ...item.settings, sourceAudio: { hasAudio: false, gain: 0 } },
     };
   }
-  const { groupId: _groupId, ...withoutGroup } = item;
-  if (withoutGroup.type === "audio") delete withoutGroup.sourceVideoItemId;
-  return { ...withoutGroup, startFrame };
+  const previewItem = { ...item, startFrame };
+  if (!preserveSourceAudioLink) {
+    delete previewItem.groupId;
+    if (previewItem.type === "audio") delete previewItem.sourceVideoItemId;
+  }
+  return previewItem;
 }
 
 function createLegacyVisualProjection(
@@ -769,11 +820,31 @@ export function partitionV2RenderPlan(plan: EditPlanV2): V2RenderPlanPartition {
   });
   const nativeVisuals: NativeMediaRenderNode[] = [];
   const transitions: RenderTransitionNode[] = [];
+  const transitionDiagnostics: V2RenderDiagnostic[] = [];
 
   nativeItems.forEach((item, itemOrder) => {
     if (item.type === "transition") {
-      const transition = resolveNativeTransition(plan, item, trackById);
-      if (transition) transitions.push(transition);
+      const transitionTrack = trackById.get(item.trackId);
+      if (!transitionTrack || transitionTrack.type !== "transition") {
+        unsupported(`items.${item.id}.trackId`, "transitionトラックが必要です");
+      }
+      const targetTrack = item.settings.targetTrackId
+        ? trackById.get(item.settings.targetTrackId)
+        : undefined;
+      if (transitionTrack.visible && targetTrack?.visible !== false) {
+        const message = nativeTransitionDiagnosticMessage(plan, item);
+        if (message) {
+          transitionDiagnostics.push({
+            itemId: item.id,
+            startFrame: item.startFrame,
+            durationFrames: item.durationFrames,
+            message,
+          });
+        } else {
+          const transition = resolveNativeTransition(plan, item, trackById);
+          if (transition) transitions.push(transition);
+        }
+      }
       return;
     }
     if (item.type === "effect") return;
@@ -829,6 +900,7 @@ export function partitionV2RenderPlan(plan: EditPlanV2): V2RenderPlanPartition {
     ...(legacyPlan === undefined ? {} : { legacyPlan }),
     nativeVisuals,
     transitions,
+    transitionDiagnostics,
     effectSegments,
     hasNativeItems: nativeItems.length > 0,
     durationFrames: plan.items.reduce(
@@ -839,14 +911,171 @@ export function partitionV2RenderPlan(plan: EditPlanV2): V2RenderPlanPartition {
   };
 }
 
+interface LinkedAudioTransitionEnvelope {
+  mode: "cut" | "crossfade";
+  role: "incoming" | "outgoing";
+  overlapFrames: number;
+  durationFrames: number;
+}
+
+function transitionAudioFactor(envelope: LinkedAudioTransitionEnvelope, frame: number): number {
+  if (envelope.mode === "cut") {
+    const switchFrame =
+      envelope.role === "incoming"
+        ? Math.ceil(envelope.overlapFrames / 2)
+        : envelope.durationFrames - envelope.overlapFrames + Math.ceil(envelope.overlapFrames / 2);
+    return envelope.role === "incoming"
+      ? frame < switchFrame
+        ? 0
+        : 1
+      : frame < switchFrame
+        ? 1
+        : 0;
+  }
+  return envelope.role === "incoming"
+    ? Math.min(1, Math.max(0, frame / envelope.overlapFrames))
+    : Math.min(1, Math.max(0, (envelope.durationFrames - frame) / envelope.overlapFrames));
+}
+
+function transitionAudioGainPoints(
+  item: AudioItemV2,
+  envelopes: readonly LinkedAudioTransitionEnvelope[],
+): AudioGainPointV2[] | undefined {
+  if (envelopes.length === 0) return undefined;
+  const durationFrames = item.durationFrames;
+  const frames = new Set([0, durationFrames]);
+  for (const envelope of envelopes) {
+    if (envelope.mode === "cut") {
+      const switchFrame =
+        envelope.role === "incoming"
+          ? Math.ceil(envelope.overlapFrames / 2)
+          : durationFrames - envelope.overlapFrames + Math.ceil(envelope.overlapFrames / 2);
+      frames.add(Math.max(0, switchFrame - 1));
+      frames.add(Math.min(durationFrames, switchFrame));
+    } else if (envelope.role === "incoming") {
+      frames.add(0);
+      frames.add(envelope.overlapFrames);
+    } else {
+      frames.add(durationFrames - envelope.overlapFrames);
+      frames.add(durationFrames);
+    }
+  }
+  const ordered = [...frames].sort((left, right) => left - right);
+  for (let index = 0; index < ordered.length - 1; index += 1) {
+    const start = ordered[index]!;
+    const end = ordered[index + 1]!;
+    const changing = envelopes.filter(
+      (envelope) => transitionAudioFactor(envelope, start) !== transitionAudioFactor(envelope, end),
+    );
+    if (changing.length > 1) {
+      for (let frame = start + 1; frame < end; frame += 1) frames.add(frame);
+    }
+  }
+  const sampledFrames = [...frames].sort((left, right) => left - right);
+  const result = sampledFrames.map((frame, index): AudioGainPointV2 => {
+    const nextFrame = sampledFrames[index + 1];
+    const changingEnvelopes =
+      nextFrame === undefined
+        ? []
+        : envelopes.filter(
+            (envelope) =>
+              transitionAudioFactor(envelope, frame) !== transitionAudioFactor(envelope, nextFrame),
+          );
+    const interpolation =
+      nextFrame === undefined
+        ? "hold"
+        : changingEnvelopes.some((envelope) => envelope.mode === "cut")
+          ? "hold"
+          : "linear";
+    return {
+      frame,
+      value: envelopes.reduce((gain, envelope) => gain * transitionAudioFactor(envelope, frame), 1),
+      interpolation,
+    };
+  });
+  if (result.length > 512 || hyperFramesAutomationPointCount(result) > 512) {
+    throw new AudioTransitionAutomationLimitError(item.id);
+  }
+  return result;
+}
+
+class AudioTransitionAutomationLimitError extends Error {
+  constructor(itemId: string) {
+    super(`items.${itemId}: トランジション音声倍率がHyperFramesの512ポイント上限を超えます`);
+  }
+}
+
+export function assertAudioTransitionAutomationFits(plan: EditPlanV2, transitionId: string): void {
+  const transition = plan.items.find(
+    (item): item is Extract<Item, { type: "transition" }> =>
+      item.type === "transition" && item.id === transitionId,
+  );
+  if (!transition) return;
+  const matches = nativeTransitionVisualMatches(plan, transition);
+  if (matches.length !== 1) return;
+  const linkedAudioIds = new Set(
+    matches[0]!
+      .map((visual) => getLinkedSourceAudioPair(plan, visual.id)?.[1].id)
+      .filter((id): id is string => id !== undefined),
+  );
+  const envelopes = linkedAudioTransitionEnvelopes(plan);
+  for (const item of plan.items) {
+    if (item.type === "audio" && linkedAudioIds.has(item.id)) {
+      transitionAudioGainPoints(item, envelopes.get(item.id) ?? []);
+    }
+  }
+}
+
+function linkedAudioTransitionEnvelopes(
+  plan: EditPlanV2,
+): Map<string, LinkedAudioTransitionEnvelope[]> {
+  const byAudioId = new Map<string, LinkedAudioTransitionEnvelope[]>();
+  const trackById = new Map(plan.tracks.map((track) => [track.id, track]));
+  for (const item of plan.items) {
+    if (
+      item.type !== "transition" ||
+      item.settings.type === "dip" ||
+      plan.legacyV1?.sceneWrappers.some((wrapper) => wrapper.transitionOutItemId === item.id)
+    ) {
+      continue;
+    }
+    const transitionTrack = trackById.get(item.trackId);
+    const targetTrack = item.settings.targetTrackId
+      ? trackById.get(item.settings.targetTrackId)
+      : undefined;
+    if (!transitionTrack?.visible || !targetTrack?.visible) continue;
+    const matches = nativeTransitionVisualMatches(plan, item);
+    if (matches.length !== 1) continue;
+    const [outgoing, incoming] = matches[0]!;
+    const outgoingAudio = getLinkedSourceAudioPair(plan, outgoing.id)?.[1];
+    const incomingAudio = getLinkedSourceAudioPair(plan, incoming.id)?.[1];
+    if (!outgoingAudio || !incomingAudio) continue;
+    const mode = item.settings.audioCrossfade ? "crossfade" : "cut";
+    const overlapFrames = transitionOverlapFrames(item.settings.type, item.durationFrames);
+    for (const [audio, role] of [
+      [outgoingAudio, "outgoing"],
+      [incomingAudio, "incoming"],
+    ] as const) {
+      const envelopes = byAudioId.get(audio.id) ?? [];
+      envelopes.push({ mode, role, overlapFrames, durationFrames: audio.durationFrames });
+      byAudioId.set(audio.id, envelopes);
+    }
+  }
+  return byAudioId;
+}
+
 function renderV2AudioClips(plan: EditPlanV2): RenderAudioClip[] {
   const trackById = new Map(plan.tracks.map((track) => [track.id, track]));
+  const audioEnvelopes = linkedAudioTransitionEnvelopes(plan);
   const clips: RenderAudioClip[] = [];
 
   for (const item of plan.items) {
     if (item.type !== "audio") continue;
     const volume = effectiveV2AudioGain(item, trackById);
     if (volume <= 0) continue;
+    const transitionGainPoints =
+      item.settings.previewTransitionGainPoints ??
+      transitionAudioGainPoints(item, audioEnvelopes.get(item.id) ?? []);
     clips.push({
       kind: "item",
       id: `audio-${item.id}`,
@@ -872,10 +1101,70 @@ function renderV2AudioClips(plan: EditPlanV2): RenderAudioClip[] {
       ...(item.settings.gainPoints === undefined
         ? {}
         : { gainPoints: structuredClone(item.settings.gainPoints) }),
+      ...(transitionGainPoints === undefined
+        ? {}
+        : { transitionGainPoints: structuredClone(transitionGainPoints) }),
     });
   }
 
   return clips;
+}
+
+function assignTransitionAudioGroups(clips: RenderAudioClip[]): RenderAudioGroup[] {
+  const buses: Array<{ group: RenderAudioGroup; endFrame: number }> = [];
+  const transitionClips = clips
+    .filter((clip) => clip.transitionGainPoints?.length)
+    .sort(
+      (left, right) =>
+        left.startFrame - right.startFrame ||
+        left.durationFrames - right.durationFrames ||
+        left.id.localeCompare(right.id),
+    );
+
+  for (const clip of transitionClips) {
+    const shiftedPoints = clip.transitionGainPoints!.map((point) => ({
+      ...point,
+      frame: point.frame + clip.startFrame,
+    }));
+    const endFrame = clip.startFrame + clip.durationFrames;
+    let bus = buses.find((candidate) => {
+      if (candidate.endFrame > clip.startFrame) return false;
+      const lastPoint = candidate.group.gainPoints.at(-1);
+      const firstPoint = shiftedPoints[0];
+      if (
+        lastPoint &&
+        firstPoint &&
+        lastPoint.frame === firstPoint.frame &&
+        lastPoint.value !== firstPoint.value
+      ) {
+        return false;
+      }
+      const merged = mergeAudioGroupGainPoints(candidate.group.gainPoints, shiftedPoints);
+      return hyperFramesAutomationPointCount(merged) <= 512;
+    });
+    if (!bus) {
+      const id = `transition-${clip.itemId ?? clip.id}`;
+      bus = {
+        group: { id, gainPoints: [] },
+        endFrame: clip.startFrame,
+      };
+      buses.push(bus);
+    }
+    bus.group.gainPoints = mergeAudioGroupGainPoints(bus.group.gainPoints, shiftedPoints);
+    bus.endFrame = endFrame;
+    clip.transitionAudioGroupId = bus.group.id;
+  }
+
+  return buses.map(({ group }) => group);
+}
+
+function mergeAudioGroupGainPoints(
+  existing: readonly AudioGainPointV2[],
+  incoming: readonly AudioGainPointV2[],
+): AudioGainPointV2[] {
+  const byFrame = new Map(existing.map((point) => [point.frame, point]));
+  for (const point of incoming) byFrame.set(point.frame, point);
+  return [...byFrame.values()].sort((left, right) => left.frame - right.frame);
 }
 
 /** Build a renderer plan from legacy compatibility nodes and native V2 visuals. */
@@ -982,6 +1271,7 @@ export function createV2RenderPlan(
       : previous?.scene.transitionVisible;
   }
   const audioClips = renderV2AudioClips(plan);
+  const audioGroups = assignTransitionAudioGroups(audioClips);
   const captionStyle = plan.captionStyle;
   const renderStyle = {
     ...style,
@@ -1007,6 +1297,9 @@ export function createV2RenderPlan(
       : { captionSpeakers: structuredClone(plan.captionSpeakers) }),
     visualNodes: [...legacyNodes, ...partition.nativeVisuals],
     transitions: structuredClone(partition.transitions),
+    ...(partition.transitionDiagnostics.length === 0
+      ? {}
+      : { transitionDiagnostics: structuredClone(partition.transitionDiagnostics) }),
     effectSegments: structuredClone(partition.effectSegments),
     captions: plan.items.flatMap((item, itemOrder) => {
       if (item.type !== "caption") return [];
@@ -1033,6 +1326,7 @@ export function createV2RenderPlan(
       ];
     }),
     audioClips,
+    ...(audioGroups.length === 0 ? {} : { audioGroups }),
     audioExpected: audioClips.length > 0,
     hasNativeVisuals: partition.nativeVisuals.length > 0,
     hasNativeItems: partition.hasNativeItems,

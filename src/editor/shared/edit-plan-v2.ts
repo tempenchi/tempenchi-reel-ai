@@ -79,6 +79,8 @@ export interface AudioSettingsV2 {
   fadeInFrames?: number;
   fadeOutFrames?: number;
   gainPoints?: AudioGainPointV2[];
+  /** Temporary clip-preview context; source plans never populate this field. */
+  previewTransitionGainPoints?: AudioGainPointV2[];
   voiceGeneration?: VoiceGenerationMetadataV2;
 }
 
@@ -192,6 +194,8 @@ export function transitionOverlapFrames(type: TransitionTypeV2, durationFrames: 
 export interface TransitionSettingsV2 {
   type: TransitionTypeV2;
   targetTrackId?: string;
+  /** Crossfade linked source audio during a native visual overlap. */
+  audioCrossfade?: boolean;
   /** Full crossfade animation length when the visible item is clipped by the work boundary. */
   animationDurationFrames?: number;
   /** For dip, the fade-in and fade-out edge length. */
@@ -339,6 +343,20 @@ export function nativeTransitionMatchesVisualPair(
     transition.durationFrames ===
       transitionOverlapFrames(transition.settings.type, transition.durationFrames)
   );
+}
+
+export function nativeTransitionDiagnosticMessage(
+  plan: Pick<EditPlanV2, "items" | "tracks">,
+  transition: TransitionItemV2,
+): string | undefined {
+  const target = plan.tracks.find((track) => track.id === transition.settings.targetTrackId);
+  if (!target || target.type !== "video") return "対象の映像トラックがありません";
+  const matches = getAdjacentVisualPairs(plan, target.id).filter(([from, to]) =>
+    nativeTransitionMatchesVisualPair(transition, from, to),
+  );
+  return matches.length === 1
+    ? undefined
+    : "対象映像トラック上の隣接クリップとトランジション区間が一致しません";
 }
 
 export function getLinkedSourceAudioPair(
@@ -834,7 +852,7 @@ function validateTransitionSettings(value: unknown, path: string): TransitionSet
   const settings = record(value, path);
   onlyKeys(
     settings,
-    ["type", "targetTrackId", "animationDurationFrames", "edgeDurationFrames"],
+    ["type", "targetTrackId", "audioCrossfade", "animationDurationFrames", "edgeDurationFrames"],
     path,
   );
   if (
@@ -846,6 +864,8 @@ function validateTransitionSettings(value: unknown, path: string): TransitionSet
   const result: TransitionSettingsV2 = { type: settings.type as TransitionTypeV2 };
   if (settings.targetTrackId !== undefined)
     result.targetTrackId = identifier(settings.targetTrackId, `${path}.targetTrackId`);
+  if (settings.audioCrossfade !== undefined)
+    result.audioCrossfade = boolean(settings.audioCrossfade, `${path}.audioCrossfade`);
   if (settings.animationDurationFrames !== undefined) {
     result.animationDurationFrames = integer(
       settings.animationDurationFrames,
@@ -1171,6 +1191,7 @@ function parseV2Value(input: unknown): EditPlanV2 {
             "fadeInFrames",
             "fadeOutFrames",
             "gainPoints",
+            "previewTransitionGainPoints",
             "voiceGeneration",
           ],
           `${path}.settings`,
@@ -1189,36 +1210,34 @@ function parseV2Value(input: unknown): EditPlanV2 {
             "フェードの合計が音声クリップの尺を超えています。フェードを調整してから尺を短くしてください。",
           );
         }
-        let previousGainPointFrame = -1;
-        const gainPoints =
-          settings.gainPoints === undefined
-            ? undefined
-            : array(settings.gainPoints, `${path}.settings.gainPoints`).map(
-                (rawPoint, pointIndex): AudioGainPointV2 => {
-                  const pointPath = `${path}.settings.gainPoints[${pointIndex}]`;
+        const parseGainPoints = (
+          rawPoints: unknown,
+          field: "gainPoints" | "previewTransitionGainPoints",
+        ): AudioGainPointV2[] | undefined => {
+          let previousFrame = -1;
+          const points =
+            rawPoints === undefined
+              ? undefined
+              : array(rawPoints, `${path}.settings.${field}`).map((rawPoint, pointIndex) => {
+                  const pointPath = `${path}.settings.${field}[${pointIndex}]`;
                   const point = record(rawPoint, pointPath);
                   onlyKeys(point, ["frame", "value", "interpolation", "curve"], pointPath);
                   const frame = integer(point.frame, `${pointPath}.frame`);
                   // The exclusive end frame is valid as the final value of the clip-local envelope.
                   if (frame > base.durationFrames)
                     fail(`${pointPath}.frame`, "音声クリップ尺の範囲内にしてください");
-                  if (frame <= previousGainPointFrame) {
-                    fail(
-                      `${pointPath}.frame`,
-                      "音量ポイントのフレームは重複せず昇順にしてください",
-                    );
-                  }
-                  previousGainPointFrame = frame;
+                  if (frame <= previousFrame)
+                    fail(`${pointPath}.frame`, "音量ポイントのフレームは重複せず昇順にしてください");
+                  previousFrame = frame;
                   const value = finiteNumber(point.value, `${pointPath}.value`, 0);
-                  const rawInterpolation =
+                  const interpolation =
                     point.interpolation === undefined
                       ? "linear"
                       : string(point.interpolation, `${pointPath}.interpolation`);
-                  if (!new Set(["hold", "linear", "curve"]).has(rawInterpolation)) {
+                  if (!new Set(["hold", "linear", "curve"]).has(interpolation))
                     fail(`${pointPath}.interpolation`, "hold、linear、curveのいずれかが必要です");
-                  }
                   let curve: number | undefined;
-                  if (rawInterpolation === "curve") {
+                  if (interpolation === "curve") {
                     curve =
                       point.curve === undefined
                         ? 0
@@ -1230,20 +1249,25 @@ function parseV2Value(input: unknown): EditPlanV2 {
                   return {
                     frame,
                     value,
-                    interpolation: rawInterpolation as AudioGainInterpolationV2,
+                    interpolation: interpolation as AudioGainInterpolationV2,
                     ...(curve === undefined ? {} : { curve }),
                   };
-                },
-              );
-        if (gainPoints && gainPoints.length > 512) {
-          fail(`${path}.settings.gainPoints`, "音量ポイントは512個以下にしてください");
-        }
-        if (gainPoints && hyperFramesAutomationPointCount(gainPoints) > 512) {
-          fail(
-            `${path}.settings.gainPoints`,
-            "hold区間を含む音量ポイントは書き出し時に512個以下である必要があります",
-          );
-        }
+                });
+          if (points && points.length > 512)
+            fail(`${path}.settings.${field}`, "音量ポイントは512個以下にしてください");
+          if (points && hyperFramesAutomationPointCount(points) > 512) {
+            fail(
+              `${path}.settings.${field}`,
+              "hold区間を含む音量ポイントは書き出し時に512個以下である必要があります",
+            );
+          }
+          return points;
+        };
+        const gainPoints = parseGainPoints(settings.gainPoints, "gainPoints");
+        const previewTransitionGainPoints = parseGainPoints(
+          settings.previewTransitionGainPoints,
+          "previewTransitionGainPoints",
+        );
         const voiceGeneration =
           settings.voiceGeneration === undefined
             ? undefined
@@ -1289,6 +1313,7 @@ function parseV2Value(input: unknown): EditPlanV2 {
             ...(fadeInFrames === undefined ? {} : { fadeInFrames }),
             ...(fadeOutFrames === undefined ? {} : { fadeOutFrames }),
             ...(gainPoints === undefined ? {} : { gainPoints }),
+            ...(previewTransitionGainPoints === undefined ? {} : { previewTransitionGainPoints }),
             ...(voiceGeneration === undefined ? {} : { voiceGeneration }),
           },
         };

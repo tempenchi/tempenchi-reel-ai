@@ -1,8 +1,10 @@
 import {
   categorizedLegacyAudioExceedsProjectEnd,
+  getAdjacentVisualPairs,
   getLinkedSourceAudioPair,
   legacySceneTimelineEndFrame,
   legacyWrappersByTimelinePosition,
+  nativeTransitionMatchesVisualPair,
   parseV2,
   transitionOverlapFrames,
   type AudioItemV2,
@@ -19,6 +21,7 @@ import {
 import { audioAutomationGain } from "./audio-automation.js";
 import { evaluateZoomAnimation } from "./zoom-animation.js";
 import { trimZoomAnimation } from "./zoom-animation.js";
+import { assertAudioTransitionAutomationFits } from "./render-plan.js";
 
 export type EditIdKind = "item" | "track" | "group";
 export type EditIdFactory = (kind: EditIdKind) => string;
@@ -1896,6 +1899,7 @@ export function deleteTimelineItem(
     }
     return cascadeDeleteLegacyWrapper(plan, itemId);
   }
+  if (item.type === "transition" && !wrapper) return deleteNativeTransition(plan, item);
 
   const next = structuredClone(plan);
   next.sourceAudioLinksVersion = 1;
@@ -2008,6 +2012,13 @@ export function resizeTimelineItem(
     selected.settings.type !== "dip"
   ) {
     return setTransitionDuration(plan, itemId, nextDurationFrames);
+  }
+  if (selected.type === "transition" && !wrapper) {
+    return setTransitionDuration(
+      plan,
+      itemId,
+      selected.settings.type === "dip" ? Math.ceil(nextDurationFrames / 2) : nextDurationFrames,
+    );
   }
   const changedIds = new Set<string>();
   if (wrapper && resizedBase) {
@@ -2229,6 +2240,241 @@ export function resizeTimelineItem(
   return validateTimelineEdit(next, plan);
 }
 
+function nativeTransitionPair(
+  plan: EditPlanV2,
+  transition: Extract<Item, { type: "transition" }>,
+): [VisualItemV2, VisualItemV2] | undefined {
+  const trackId = transition.settings.targetTrackId;
+  if (!trackId) return undefined;
+  const matches = getAdjacentVisualPairs(plan, trackId).filter(([from, to]) =>
+    nativeTransitionMatchesVisualPair(transition, from, to),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function nativeTransitionBoundary(transition: Extract<Item, { type: "transition" }>): number {
+  return transition.settings.type === "dip"
+    ? transition.startFrame + transition.settings.edgeDurationFrames!
+    : transition.startFrame + transition.durationFrames;
+}
+
+function nativeVisualPairAtCut(
+  plan: EditPlanV2,
+  trackId: string,
+  boundary: number,
+): [VisualItemV2, VisualItemV2] | undefined {
+  const pairs = getAdjacentVisualPairs(plan, trackId).filter(
+    ([from, to]) =>
+      from.startFrame + from.durationFrames === boundary && to.startFrame === boundary,
+  );
+  return pairs.length === 1 ? pairs[0] : undefined;
+}
+
+function shiftNativeTransitionFollowers(
+  plan: EditPlanV2,
+  trackId: string,
+  incomingId: string,
+  delta: number,
+  excludedTransitionId?: string,
+): void {
+  if (delta === 0) return;
+  const incoming = itemAt(plan, incomingId);
+  if (incoming.type !== "video" && incoming.type !== "image") {
+    throw new Error("後続クリップの開始位置を特定できません。");
+  }
+  const visuals = plan.items.filter(
+    (item): item is VisualItemV2 =>
+      (item.type === "video" || item.type === "image") &&
+      item.trackId === trackId &&
+      item.startFrame >= incoming.startFrame,
+  );
+  const moved = new Map<string, Item>();
+  for (const visual of visuals) {
+    moved.set(visual.id, visual);
+    const linkedAudio = getLinkedSourceAudioPair(plan, visual.id)?.[1];
+    if (linkedAudio) moved.set(linkedAudio.id, linkedAudio);
+    const wrapper = plan.legacyV1?.sceneWrappers.find(
+      (candidate) => candidate.baseItemId === visual.id,
+    );
+    if (wrapper) {
+      for (const childId of [
+        ...wrapper.layerItemIds,
+        ...wrapper.captionItemIds,
+        ...(wrapper.sourceAudioItemId ? [wrapper.sourceAudioItemId] : []),
+        ...(wrapper.transitionOutItemId ? [wrapper.transitionOutItemId] : []),
+      ]) {
+        if (childId !== excludedTransitionId) moved.set(childId, itemAt(plan, childId));
+      }
+    }
+  }
+  for (const transition of plan.items) {
+    if (
+      transition.type === "transition" &&
+      transition.id !== excludedTransitionId &&
+      transition.settings.targetTrackId === trackId &&
+      transition.startFrame >= incoming.startFrame
+    ) {
+      moved.set(transition.id, transition);
+    }
+  }
+  assertItemsUnlocked(plan, [...moved.values()]);
+  for (const item of moved.values()) {
+    item.startFrame += delta;
+    frameEnd(item.startFrame, item.durationFrames, "トランジション調整後のアイテム");
+  }
+}
+
+function setNativeTransitionGeometry(
+  plan: EditPlanV2,
+  itemId: string,
+  type: TransitionTypeV2,
+  requestedFrames: number,
+  targetTrackId: string,
+  audioCrossfade?: boolean,
+): EditPlanV2 {
+  const current = itemAt(plan, itemId);
+  if (current.type !== "transition") throw new Error("トランジションアイテムが見つかりません。");
+  if (!Number.isSafeInteger(requestedFrames) || requestedFrames < 1) {
+    throw new Error("トランジション尺は1以上の整数フレームで指定してください。");
+  }
+  const transitionTrack = trackAt(plan, current.trackId);
+  if (transitionTrack.locked)
+    throw new Error(`トラック「${transitionTrack.id}」はロック中のため変更できません。`);
+  const targetTrack = trackAt(plan, targetTrackId);
+  if (targetTrack.type !== "video") throw new Error("対象の映像トラックを選択してください。");
+  if (targetTrack.locked)
+    throw new Error(`トラック「${targetTrack.id}」はロック中のため変更できません。`);
+  const oldPair = nativeTransitionPair(plan, current);
+  const boundary = oldPair
+    ? oldPair[0].startFrame + oldPair[0].durationFrames
+    : nativeTransitionBoundary(current);
+  const sameTarget = targetTrackId === current.settings.targetTrackId;
+  const pair =
+    sameTarget && oldPair ? oldPair : nativeVisualPairAtCut(plan, targetTrackId, boundary);
+  if (!pair) {
+    throw new Error(
+      "対象トラックのcutに隣接する2つの映像クリップがありません。手動の重なりは保持されます。",
+    );
+  }
+  const [outgoing, incoming] = pair;
+  if (requestedFrames >= outgoing.durationFrames || requestedFrames >= incoming.durationFrames) {
+    throw new Error("トランジション尺は前後のクリップ尺より短くしてください。");
+  }
+  assertItemsUnlocked(plan, [current, outgoing, incoming]);
+
+  const oldOverlap = oldPair
+    ? transitionOverlapFrames(current.settings.type, current.durationFrames)
+    : 0;
+  const newOverlap = transitionOverlapFrames(type, requestedFrames);
+  const next = structuredClone(plan);
+  if (sameTarget) {
+    shiftNativeTransitionFollowers(
+      next,
+      targetTrackId,
+      incoming.id,
+      oldOverlap - newOverlap,
+      itemId,
+    );
+  } else {
+    if (oldPair && oldOverlap > 0) {
+      shiftNativeTransitionFollowers(
+        next,
+        current.settings.targetTrackId!,
+        oldPair[1].id,
+        oldOverlap,
+        itemId,
+      );
+    }
+    if (newOverlap > 0) {
+      shiftNativeTransitionFollowers(next, targetTrackId, incoming.id, -newOverlap, itemId);
+    }
+  }
+  const transition = itemAt(next, itemId);
+  if (transition.type !== "transition") throw new Error("トランジションアイテムが見つかりません。");
+  transition.startFrame = boundary - (type === "dip" ? requestedFrames : newOverlap);
+  transition.durationFrames = type === "dip" ? requestedFrames * 2 : requestedFrames;
+  transition.settings = {
+    type,
+    targetTrackId,
+    ...(audioCrossfade ? { audioCrossfade: true } : {}),
+    ...(type === "dip" ? { edgeDurationFrames: requestedFrames } : {}),
+    ...(type === "crossfade" && current.settings.animationDurationFrames !== undefined
+      ? { animationDurationFrames: requestedFrames }
+      : {}),
+  };
+  assertAudioTransitionAutomationFits(next, itemId);
+  return validateTimelineEdit(next, plan);
+}
+
+function deleteNativeTransition(
+  plan: EditPlanV2,
+  current: Extract<Item, { type: "transition" }>,
+): EditPlanV2 {
+  assertItemsUnlocked(plan, [current]);
+  const pair = nativeTransitionPair(plan, current);
+  const overlap = pair ? transitionOverlapFrames(current.settings.type, current.durationFrames) : 0;
+  const next = structuredClone(plan);
+  if (pair && overlap > 0 && current.settings.targetTrackId) {
+    shiftNativeTransitionFollowers(
+      next,
+      current.settings.targetTrackId,
+      pair[1].id,
+      overlap,
+      current.id,
+    );
+  }
+  next.items = next.items.filter((item) => item.id !== current.id);
+  return validateTimelineEdit(next, plan);
+}
+
+/** Add a native transition at an exact cut and select its generated item in the caller. */
+export function addNativeTransitionAtCut(
+  plan: EditPlanV2,
+  outgoingId: string,
+  idFactory: EditIdFactory,
+): { plan: EditPlanV2; itemId: string } {
+  const outgoing = itemAt(plan, outgoingId);
+  if (outgoing.type !== "video" && outgoing.type !== "image") {
+    throw new Error("映像クリップを選択してください。");
+  }
+  const boundary = outgoing.startFrame + outgoing.durationFrames;
+  const pair = getAdjacentVisualPairs(plan, outgoing.trackId).find(
+    ([from, to]) => from.id === outgoing.id && to.startFrame === boundary,
+  );
+  if (!pair) throw new Error("同じ映像トラック上に隣接するクリップが見つかりません。");
+  const [from, to] = pair;
+  assertItemsUnlocked(plan, [from, to]);
+  const edgeFrames = Math.min(12, from.durationFrames - 1, Math.floor(to.durationFrames / 2));
+  if (edgeFrames < 1) {
+    throw new Error("トランジションを作成するには前後のクリップに十分な尺が必要です。");
+  }
+  if (
+    plan.items.some(
+      (item) => item.type === "transition" && nativeTransitionMatchesVisualPair(item, from, to),
+    )
+  ) {
+    throw new Error("このcutにはすでにトランジションがあります。");
+  }
+  const next = structuredClone(plan);
+  let track = next.tracks.find(
+    (candidate) => candidate.type === "transition" && candidate.visible && !candidate.locked,
+  );
+  if (!track) {
+    const trackId = addTrack(next, "transition", idFactory);
+    track = trackAt(next, trackId);
+  }
+  const itemId = uniqueId(next, "item", idFactory);
+  next.items.push({
+    id: itemId,
+    trackId: track.id,
+    type: "transition",
+    startFrame: boundary - edgeFrames,
+    durationFrames: edgeFrames * 2,
+    settings: { type: "dip", targetTrackId: from.trackId, edgeDurationFrames: edgeFrames },
+  });
+  return { plan: validateTimelineEdit(next, plan), itemId };
+}
+
 /** Change a transition kind, using no item for a cut and keeping legacy scene timing coherent. */
 export function setTransitionType(
   plan: EditPlanV2,
@@ -2255,6 +2501,18 @@ export function setTransitionTargetTrack(
   if (targetTrack.type !== "video") throw new Error("対象の映像トラックを選択してください。");
   if (targetTrack.locked)
     throw new Error(`トラック「${targetTrack.id}」はロック中のため変更できません。`);
+  if (!legacyWrapperFor(plan, itemId)) {
+    return setNativeTransitionGeometry(
+      plan,
+      itemId,
+      current.settings.type,
+      current.settings.type === "dip"
+        ? current.settings.edgeDurationFrames!
+        : current.durationFrames,
+      targetTrackId,
+      current.settings.audioCrossfade,
+    );
+  }
   assertItemsUnlocked(plan, [current]);
   const next = structuredClone(plan);
   const transition = itemAt(next, itemId);
@@ -2375,7 +2633,43 @@ export function setTransitionDuration(
   }
   const current = itemAt(plan, itemId);
   if (current.type !== "transition") throw new Error("トランジションアイテムが見つかりません。");
+  if (!legacyWrapperFor(plan, itemId)) {
+    if (!current.settings.targetTrackId) {
+      throw new Error("対象の映像トラックを選択してください。");
+    }
+    return setNativeTransitionGeometry(
+      plan,
+      itemId,
+      current.settings.type,
+      durationFrames,
+      current.settings.targetTrackId,
+      current.settings.audioCrossfade,
+    );
+  }
   return setTransitionDurationAndType(plan, itemId, current.settings.type, durationFrames);
+}
+
+export function setTransitionAudioCrossfade(
+  plan: EditPlanV2,
+  itemId: string,
+  enabled: boolean,
+): EditPlanV2 {
+  const current = itemAt(plan, itemId);
+  if (current.type !== "transition") throw new Error("トランジションアイテムが見つかりません。");
+  if (legacyWrapperFor(plan, itemId)) {
+    throw new Error("音声クロスフェードは独立したトランジションだけに設定できます。");
+  }
+  if (!current.settings.targetTrackId) {
+    throw new Error("対象の映像トラックを選択してください。");
+  }
+  return setNativeTransitionGeometry(
+    plan,
+    itemId,
+    current.settings.type,
+    current.settings.type === "dip" ? current.settings.edgeDurationFrames! : current.durationFrames,
+    current.settings.targetTrackId,
+    enabled,
+  );
 }
 
 function setTransitionDurationAndType(
@@ -2389,6 +2683,19 @@ function setTransitionDurationAndType(
   const wrapper = plan.legacyV1?.sceneWrappers.find(
     (candidate) => candidate.transitionOutItemId === itemId,
   );
+  if (!wrapper) {
+    if (!current.settings.targetTrackId) {
+      throw new Error("対象の映像トラックを選択してください。");
+    }
+    return setNativeTransitionGeometry(
+      plan,
+      itemId,
+      type,
+      requestedFrames,
+      current.settings.targetTrackId,
+      current.settings.audioCrossfade,
+    );
+  }
   const track = trackAt(plan, current.trackId);
   if (track.locked)
     throw new Error(`トラック「${track.id}」はロック中のためトランジションを変更できません。`);

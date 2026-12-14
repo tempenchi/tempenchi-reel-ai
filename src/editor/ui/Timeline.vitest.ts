@@ -280,6 +280,19 @@ it("offers transition creation at an exact adjacent visual cut", () => {
   noBoundary.dispose();
 });
 
+it("marks a mismatched native transition at its timeline position", () => {
+  const view = renderTimeline(createPlan());
+  const transition = view.target.querySelector<HTMLElement>(
+    "[data-item-id='transition-crossfade']",
+  );
+  expect(transition?.classList.contains("timeline-item-invalid")).toBe(true);
+  expect(transition?.getAttribute("aria-label")).toContain(
+    "無効: 対象映像トラック上の隣接クリップとトランジション区間が一致しません",
+  );
+  expect(transition?.getAttribute("title")).toContain("無効");
+  view.dispose();
+});
+
 it("hides transition creation when another visual sorts between the cut clips", () => {
   const plan = createPlan();
   plan.items.push(

@@ -9,6 +9,7 @@ import {
 import { createV2RenderPlan, partitionV2RenderPlan } from "./render-plan.js";
 import { projectMigratedV2ToV1 } from "./project-v2-to-v1.js";
 import {
+  addNativeTransitionAtCut,
   addTimelineItem,
   deleteTimelineItem,
   duplicateTimelineItem,
@@ -19,6 +20,7 @@ import {
   splitTimelineItem,
   setLegacySceneTransition,
   setTransitionDuration,
+  setTransitionAudioCrossfade,
   setTransitionTargetTrack,
   setTransitionType,
   unlinkTimelineItem,
@@ -74,23 +76,113 @@ function plan(): EditPlanV2 {
   });
 }
 
+function nativeTransitionPlan(
+  overlapFrames = 0,
+  includeAudio = true,
+  includeThird = false,
+): EditPlanV2 {
+  const secondStart = 300 - overlapFrames;
+  const thirdStart = secondStart + 300 - overlapFrames;
+  const videos = [
+    { id: "video-one", startFrame: 0 },
+    { id: "video-two", startFrame: secondStart },
+    ...(includeThird ? [{ id: "video-three", startFrame: thirdStart }] : []),
+  ];
+  const items: EditPlanV2["items"] = videos.map((video) => ({
+    id: video.id,
+    trackId: "video",
+    type: "video",
+    asset: "assets/clip.mp4",
+    startFrame: video.startFrame,
+    durationFrames: 300,
+    sourceStartFrame: 0,
+    ...(includeAudio ? { groupId: `link-${video.id}` } : {}),
+    settings: {
+      framing,
+      ...(includeAudio ? { sourceAudio: { hasAudio: true, gain: 1 } } : {}),
+    },
+  }));
+  if (includeAudio) {
+    for (const video of videos) {
+      items.push({
+        id: `audio-${video.id}`,
+        trackId: "audio",
+        type: "audio",
+        asset: "assets/clip.mp4",
+        startFrame: video.startFrame,
+        durationFrames: 300,
+        sourceStartFrame: 0,
+        sourceVideoItemId: video.id,
+        groupId: `link-${video.id}`,
+        settings: { gain: 0.8, fadeInFrames: 6, fadeOutFrames: 9 },
+      });
+    }
+  }
+  items.push(
+    {
+      id: "independent-caption",
+      trackId: "captions",
+      type: "caption",
+      startFrame: 320,
+      durationFrames: 30,
+      settings: {
+        text: "independent",
+        placement: {
+          landscape: { mode: "legacy-v1" },
+          portrait: { mode: "legacy-v1" },
+        },
+      },
+    },
+    {
+      id: "independent-audio",
+      trackId: "audio",
+      type: "audio",
+      asset: "assets/voice.wav",
+      startFrame: 330,
+      durationFrames: 40,
+      sourceStartFrame: 0,
+      settings: { gain: 0.5 },
+    },
+    {
+      id: "transition-one",
+      trackId: "transitions",
+      type: "transition",
+      startFrame: overlapFrames > 0 ? secondStart : 288,
+      durationFrames: overlapFrames > 0 ? overlapFrames : 24,
+      settings:
+        overlapFrames > 0
+          ? { type: "crossfade", targetTrackId: "video" }
+          : { type: "dip", targetTrackId: "video", edgeDurationFrames: 12 },
+    },
+  );
+  if (includeThird && overlapFrames > 0) {
+    items.push({
+      id: "transition-two",
+      trackId: "transitions",
+      type: "transition",
+      startFrame: thirdStart,
+      durationFrames: overlapFrames,
+      settings: { type: "crossfade", targetTrackId: "video" },
+    });
+  }
+  return parseV2({
+    schemaVersion: 2,
+    sourceAudioLinksVersion: 1,
+    id: "native-transition-test",
+    fps: 30,
+    style: "default",
+    tracks: [
+      { id: "video", type: "video", order: 0, visible: true, locked: false },
+      { id: "audio", type: "audio", order: 1, visible: true, locked: false, gain: 1, muted: false },
+      { id: "captions", type: "caption", order: 2, visible: true, locked: false },
+      { id: "transitions", type: "transition", order: 3, visible: true, locked: false },
+    ],
+    items,
+  });
+}
+
 it("stores the video track target on a standalone transition", () => {
-  const current = plan();
-  current.tracks.push({
-    id: "transitions",
-    type: "transition",
-    order: 3,
-    visible: true,
-    locked: false,
-  });
-  current.items.push({
-    id: "transition-one",
-    trackId: "transitions",
-    type: "transition",
-    startFrame: 0,
-    durationFrames: 30,
-    settings: { type: "crossfade", targetTrackId: "video" },
-  });
+  const current = nativeTransitionPlan();
 
   const updated = setTransitionTargetTrack(current, "transition-one", "video");
   const transition = updated.items.find((item) => item.id === "transition-one");
@@ -101,22 +193,12 @@ it("stores the video track target on a standalone transition", () => {
 });
 
 it("preserves the target video track when changing standalone transition type or duration", () => {
-  const current = plan();
-  current.tracks.push({
-    id: "transitions",
-    type: "transition",
-    order: 3,
-    visible: true,
-    locked: false,
-  });
-  current.items.push({
-    id: "transition-one",
-    trackId: "transitions",
-    type: "transition",
-    startFrame: 0,
-    durationFrames: 30,
-    settings: { type: "crossfade", targetTrackId: "video" },
-  });
+  const current = nativeTransitionPlan();
+  const initialTransition = itemById(current, "transition-one");
+  if (initialTransition.type !== "transition") throw new Error("transition missing");
+  initialTransition.startFrame = 288;
+  initialTransition.durationFrames = 12;
+  initialTransition.settings = { type: "crossfade", targetTrackId: "video" };
 
   const changedType = setTransitionType(current, "transition-one", "slide-left");
   const changedDuration = setTransitionDuration(current, "transition-one", 15);
@@ -137,7 +219,171 @@ it("preserves the target video track when changing standalone transition type or
     settings: { type: "crossfade", targetTrackId: "video" },
   });
   expect(changedToDip.items.find((item) => item.id === "transition-one")).toMatchObject({
-    settings: { type: "dip", targetTrackId: "video", edgeDurationFrames: 30 },
+    settings: { type: "dip", targetTrackId: "video", edgeDurationFrames: 12 },
+  });
+});
+
+it("ripples only transition-owned overlap for 19, 19.5, and 20 second timelines", () => {
+  const initial = nativeTransitionPlan();
+  initial.items = initial.items.filter((item) => item.id !== "transition-one");
+  const created = addNativeTransitionAtCut(initial, "video-one", idFactory);
+  const crossfade = setTransitionType(created.plan, created.itemId, "crossfade");
+  const oneSecond = setTransitionDuration(crossfade, created.itemId, 30);
+  const audioEnabled = setTransitionAudioCrossfade(oneSecond, created.itemId, true);
+  expect(itemById(audioEnabled, created.itemId)).toMatchObject({
+    settings: { audioCrossfade: true },
+  });
+  expect(Math.max(...oneSecond.items.map((item) => item.startFrame + item.durationFrames))).toBe(
+    570,
+  );
+
+  const halfSecond = setTransitionDuration(oneSecond, created.itemId, 15);
+  expect(Math.max(...halfSecond.items.map((item) => item.startFrame + item.durationFrames))).toBe(
+    585,
+  );
+  expect(itemById(halfSecond, "independent-caption").startFrame).toBe(320);
+  expect(itemById(halfSecond, "independent-audio").startFrame).toBe(330);
+
+  const deleted = deleteTimelineItem(halfSecond, created.itemId);
+  expect(Math.max(...deleted.items.map((item) => item.startFrame + item.durationFrames))).toBe(600);
+  expect(itemById(deleted, "video-two").startFrame).toBe(300);
+});
+
+it("does not restore a configured duration when no exact transition overlap exists", () => {
+  const noOverlap = nativeTransitionPlan(0, false);
+  const transition = itemById(noOverlap, "transition-one");
+  if (transition.type !== "transition") throw new Error("transition missing");
+  transition.startFrame = 288;
+  transition.durationFrames = 12;
+  transition.settings = { type: "crossfade", targetTrackId: "video" };
+  const deletedCut = deleteTimelineItem(noOverlap, transition.id);
+  expect(itemById(deletedCut, "video-two").startFrame).toBe(300);
+
+  const manualOverlap = nativeTransitionPlan(15, false);
+  const manualTransition = itemById(manualOverlap, "transition-one");
+  if (manualTransition.type !== "transition") throw new Error("transition missing");
+  manualTransition.startFrame = 288;
+  manualTransition.durationFrames = 12;
+  const deletedManual = deleteTimelineItem(manualOverlap, manualTransition.id);
+  expect(itemById(deletedManual, "video-two").startFrame).toBe(285);
+});
+
+it("moves following transitions and linked audio in one atomic ripple while preserving unrelated items", () => {
+  const current = nativeTransitionPlan(30, true, true);
+  const deleted = deleteTimelineItem(current, "transition-one");
+  expect(itemById(deleted, "video-two").startFrame).toBe(300);
+  expect(itemById(deleted, "audio-video-two")).toMatchObject({
+    startFrame: 300,
+    durationFrames: 300,
+    sourceStartFrame: 0,
+  });
+  expect(itemById(deleted, "video-three").startFrame).toBe(570);
+  expect(itemById(deleted, "transition-two").startFrame).toBe(570);
+  expect(itemById(deleted, "independent-caption").startFrame).toBe(320);
+  expect(itemById(deleted, "independent-audio").startFrame).toBe(330);
+});
+
+it("ripples legacy wrapper children with their base when changing a native boundary transition", () => {
+  const current = migrateV1({
+    schemaVersion: 1,
+    id: "native-transition-legacy-ripple",
+    fps: 30,
+    style: "default",
+    scenes: [
+      {
+        id: "first",
+        type: "video",
+        asset: "assets/first.mp4",
+        durationFrames: 100,
+        transitionOut: { type: "cut", durationFrames: 0 },
+        framing,
+      },
+      {
+        id: "last",
+        type: "video",
+        asset: "assets/last.mp4",
+        durationFrames: 100,
+        transitionOut: { type: "cut", durationFrames: 0 },
+        framing,
+        hasAudio: true,
+        layers: [
+          {
+            id: "last-layer",
+            type: "image",
+            asset: "assets/last-layer.png",
+            startFrame: 10,
+            durationFrames: 20,
+            framing,
+            layout: {
+              landscape: { x: 0, y: 0, width: 1, height: 1 },
+              portrait: { x: 0, y: 0, width: 1, height: 1 },
+            },
+          },
+        ],
+        captions: [{ text: "last caption", startFrame: 80, durationFrames: 20 }],
+      },
+    ],
+  });
+  const [first, last] = current.legacyV1!.sceneWrappers;
+  if (!first || !last) throw new Error("legacy scene fixture is incomplete");
+
+  const added = addNativeTransitionAtCut(current, first.baseItemId, idFactory);
+  const crossfade = setTransitionType(added.plan, added.itemId, "crossfade");
+
+  expect(itemById(crossfade, last.baseItemId).startFrame).toBe(88);
+  expect(itemById(crossfade, last.layerItemIds[0]!).startFrame).toBe(98);
+  expect(itemById(crossfade, last.captionItemIds[0]!).startFrame).toBe(168);
+  expect(itemById(crossfade, last.sourceAudioItemId!).startFrame).toBe(88);
+  const legacyRenderPlan = partitionV2RenderPlan(crossfade).legacyPlan;
+  expect(legacyRenderPlan).toBeDefined();
+  expect(() => projectMigratedV2ToV1(legacyRenderPlan)).not.toThrow();
+});
+
+it("rejects a locked ripple without changing the original plan", () => {
+  const current = nativeTransitionPlan();
+  const transition = itemById(current, "transition-one");
+  if (transition.type !== "transition") throw new Error("transition missing");
+  const before = structuredClone(current);
+  current.tracks.find((track) => track.id === "video")!.locked = true;
+  const lockedBefore = structuredClone(current);
+  expect(() => setTransitionType(current, transition.id, "crossfade")).toThrow(/ロック中/);
+  expect(current).toEqual(lockedBefore);
+  expect(before.items.find((item) => item.id === "video-two")?.startFrame).toBe(300);
+});
+
+it("retargets a transition by restoring its old track and consuming overlap on the new track", () => {
+  const current = nativeTransitionPlan(30, true);
+  current.tracks.push({ id: "video-alt", type: "video", order: 4, visible: true, locked: false });
+  current.items.push(
+    {
+      id: "alt-one",
+      trackId: "video-alt",
+      type: "image",
+      asset: "assets/clip.png",
+      startFrame: 0,
+      durationFrames: 300,
+      sourceStartFrame: 0,
+      settings: { framing },
+    },
+    {
+      id: "alt-two",
+      trackId: "video-alt",
+      type: "image",
+      asset: "assets/clip.png",
+      startFrame: 300,
+      durationFrames: 300,
+      sourceStartFrame: 0,
+      settings: { framing },
+    },
+  );
+  const retargeted = setTransitionTargetTrack(current, "transition-one", "video-alt");
+  expect(itemById(retargeted, "video-two").startFrame).toBe(300);
+  expect(itemById(retargeted, "audio-video-two").startFrame).toBe(300);
+  expect(itemById(retargeted, "alt-two").startFrame).toBe(270);
+  expect(itemById(retargeted, "transition-one")).toMatchObject({
+    startFrame: 270,
+    durationFrames: 30,
+    settings: { type: "crossfade", targetTrackId: "video-alt" },
   });
 });
 

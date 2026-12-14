@@ -13,6 +13,7 @@ import { projectMigratedV2ToV1 } from "../dist/editor-server/shared/project-v2-t
 import { startEditor } from "../scripts/editor-server.mjs";
 import { dataRoot, buildProject, prepareRenderPlan } from "../scripts/project-utils.mjs";
 import { safePlanLocation, samePlanLocation } from "../scripts/plan-storage.mjs";
+import { renderPlanHtml } from "../src/render-plan-html.mjs";
 
 async function findFreePort() {
   const probe = net.createServer();
@@ -506,8 +507,178 @@ test("v1 files remain unchanged until explicit v2 save; save validates, conflict
   }
 });
 
+test("saving and reloading a linked audio crossfade preserves preview and export timing", async () => {
+  const project = await createProject(await readSampleV1());
+  let server;
+  let workRoot;
+
+  try {
+    const editor = await openEditor(project.projectId);
+    server = editor.server;
+    const { origin, token } = editor;
+    const current = await readJson(await fetch(`${origin}/api/editor-plan`));
+    const id = project.projectId;
+    const asset = "assets/samples/generated-video.mp4";
+    const framing = {
+      landscape: { x: 0.5, y: 0.5 },
+      portrait: { x: 0.5, y: 0.5 },
+    };
+    const plan = parseV2({
+      schemaVersion: 2,
+      sourceAudioLinksVersion: 1,
+      id,
+      title: "linked transition save test",
+      fps: 30,
+      style: "youtuber",
+      tracks: [
+        { id: "video", type: "video", order: 0, visible: true, locked: false },
+        {
+          id: "audio",
+          type: "audio",
+          order: 1,
+          visible: true,
+          locked: false,
+          gain: 1,
+          muted: false,
+        },
+        { id: "transitions", type: "transition", order: 2, visible: true, locked: false },
+      ],
+      items: [
+        {
+          id: "outgoing-video",
+          trackId: "video",
+          type: "video",
+          asset,
+          startFrame: 0,
+          durationFrames: 180,
+          sourceStartFrame: 0,
+          groupId: "outgoing-link",
+          settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+        },
+        {
+          id: "incoming-video",
+          trackId: "video",
+          type: "video",
+          asset,
+          startFrame: 165,
+          durationFrames: 180,
+          sourceStartFrame: 0,
+          groupId: "incoming-link",
+          settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+        },
+        {
+          id: "linked-transition",
+          trackId: "transitions",
+          type: "transition",
+          startFrame: 165,
+          durationFrames: 15,
+          settings: { type: "crossfade", targetTrackId: "video", audioCrossfade: true },
+        },
+        {
+          id: "outgoing-audio",
+          trackId: "audio",
+          type: "audio",
+          asset,
+          startFrame: 0,
+          durationFrames: 180,
+          sourceStartFrame: 0,
+          sourceVideoItemId: "outgoing-video",
+          groupId: "outgoing-link",
+          settings: { gain: 0.8, fadeInFrames: 3, fadeOutFrames: 4 },
+        },
+        {
+          id: "incoming-audio",
+          trackId: "audio",
+          type: "audio",
+          asset,
+          startFrame: 165,
+          durationFrames: 180,
+          sourceStartFrame: 0,
+          sourceVideoItemId: "incoming-video",
+          groupId: "incoming-link",
+          settings: { gain: 0.7, fadeInFrames: 5, fadeOutFrames: 6 },
+        },
+      ],
+    });
+    const savedResponse = await putPlan(origin, token, "/api/editor-plan", plan, current.revision);
+    assert.equal(savedResponse.status, 200);
+    const saved = await readJson(savedResponse);
+    const reloadedResponse = await fetch(`${origin}/api/editor-plan`);
+    const reloaded = await readJson(reloadedResponse);
+    assert.equal(reloadedResponse.status, 200);
+    assert.equal(reloaded.revision, saved.revision);
+    assert.equal(
+      reloaded.plan.items.find((item) => item.id === "linked-transition").settings.audioCrossfade,
+      true,
+    );
+    assert.equal(reloaded.plan.items.find((item) => item.id === "incoming-video").startFrame, 165);
+    assert.equal(reloaded.plan.items.find((item) => item.id === "incoming-audio").startFrame, 165);
+    assert.deepEqual(reloaded.plan, parseV2(plan));
+
+    const prepared = await prepareRenderPlan(reloaded.plan);
+    const expectedHtml = renderPlanHtml(prepared.renderPlan, "landscape");
+    const previewResponse = await fetch(`${origin}/api/preview`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: origin,
+        "X-Editor-Token": token,
+      },
+      body: JSON.stringify({ plan: reloaded.plan, aspect: "landscape" }),
+    });
+    const previewHtml = await previewResponse.text();
+    assert.equal(previewResponse.status, 200);
+
+    const built = await buildProject(project.projectId);
+    workRoot = built.workRoot;
+    assert.deepEqual(built.plan, prepared.plan);
+    assert.deepEqual(built.renderPlan, prepared.renderPlan);
+    const exportedHtml = await fs.readFile(path.join(workRoot, "landscape", "index.html"), "utf8");
+    assert.equal(exportedHtml, expectedHtml);
+    const previewAudioTag = (itemId) => {
+      const tag = previewHtml.match(new RegExp(`<audio id="audio-${itemId}"[^>]*>`))?.[0];
+      assert.ok(tag, `preview audio ${itemId} exists`);
+      return tag.replace(/\s(?:src|data-preview-src|data-proxy-asset|data-proxy-src)="[^"]*"/g, "");
+    };
+    const exportAudioTag = (itemId) => {
+      const tag = exportedHtml.match(new RegExp(`<audio id="audio-${itemId}"[^>]*>`))?.[0];
+      assert.ok(tag, `export audio ${itemId} exists`);
+      return tag.replace(/\s(?:src|data-preview-src|data-proxy-asset|data-proxy-src)="[^"]*"/g, "");
+    };
+    const previewAudioGroupTag = (itemId) => {
+      const tag = previewHtml.match(
+        new RegExp(`<hf-audio-group id="transition-${itemId}"[^>]*>`),
+      )?.[0];
+      assert.ok(tag, `preview audio group ${itemId} exists`);
+      return tag;
+    };
+    const exportAudioGroupTag = (itemId) => {
+      const tag = exportedHtml.match(
+        new RegExp(`<hf-audio-group id="transition-${itemId}"[^>]*>`),
+      )?.[0];
+      assert.ok(tag, `export audio group ${itemId} exists`);
+      return tag;
+    };
+    for (const itemId of ["outgoing-audio", "incoming-audio"]) {
+      assert.equal(previewAudioTag(itemId), exportAudioTag(itemId));
+      assert.equal(previewAudioGroupTag(itemId), exportAudioGroupTag(itemId));
+    }
+    assert.match(exportAudioTag("incoming-audio"), /data-start="5\.5"/);
+    assert.match(exportAudioTag("incoming-audio"), /data-duration="6"/);
+    assert.match(exportAudioTag("incoming-audio"), /data-media-start="0"/);
+    assert.match(exportAudioTag("incoming-audio"), /data-audio-group="transition-incoming-audio"/);
+    assert.match(exportAudioGroupTag("incoming-audio"), /data-automation=/);
+  } finally {
+    if (server?.listening) await stopEditor(server);
+    if (workRoot) await fs.rm(workRoot, { recursive: true, force: true });
+    await fs.rm(project.directory, { recursive: true, force: true });
+  }
+});
+
 test("safe plan locations reject projects, project, and edit-plan symlinks", async () => {
-  const temporaryRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "video-studio-plan-paths-")));
+  const temporaryRoot = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "video-studio-plan-paths-")),
+  );
   const projectId = `safe-${crypto.randomBytes(6).toString("hex")}`;
   const projectsDirectory = path.join(temporaryRoot, "projects");
   const outsideDirectory = path.join(temporaryRoot, "outside");
@@ -535,7 +706,9 @@ test("safe plan locations reject projects, project, and edit-plan symlinks", asy
 });
 
 test("safe plan locations detect replacement by a different regular directory", async () => {
-  const temporaryRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "video-studio-plan-replaced-")));
+  const temporaryRoot = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "video-studio-plan-replaced-")),
+  );
   const projectId = `replaced-${crypto.randomBytes(6).toString("hex")}`;
   const projectsDirectory = path.join(temporaryRoot, "projects");
   const projectDirectory = path.join(projectsDirectory, projectId);

@@ -5,6 +5,7 @@
     getAdjacentVisualPairs,
     getLinkedSourceAudioPair,
     legacyWrappersByTimelinePosition,
+    nativeTransitionDiagnosticMessage,
   } from "../shared/edit-plan-v2";
   import { EditorTimelineThumbnailApiError } from "./editor-timeline-thumbnail-api";
   import {
@@ -490,6 +491,16 @@
     return "アイテム";
   }
 
+  function transitionDiagnostic(item: Item): string | undefined {
+    if (
+      item.type !== "transition" ||
+      plan.legacyV1?.sceneWrappers.some((wrapper) => wrapper.transitionOutItemId === item.id)
+    ) {
+      return undefined;
+    }
+    return nativeTransitionDiagnosticMessage(plan, item);
+  }
+
   function itemTimeLabel(item: Item): string {
     const startSeconds = item.startFrame / plan.fps;
     const endSeconds = (item.startFrame + item.durationFrames) / plan.fps;
@@ -889,9 +900,11 @@
               {:else}
                 {#each visibleItems as placement (placement.item.id)}
                   {@const item = placement.item}
+                  {@const transitionIssue = transitionDiagnostic(item)}
                   <button
                     type="button"
                     class={`timeline-item timeline-item-${item.type}`}
+                    class:timeline-item-invalid={transitionIssue !== undefined}
                     class:hidden={!track.visible}
                     class:selected={selectedItemIds.includes(item.id) || item.id === selectedItemId}
                     style={itemStyle(item, placement.row)}
@@ -899,9 +912,9 @@
                     data-start-frame={item.startFrame}
                     data-duration-frames={item.durationFrames}
                     data-row={placement.row}
-                    aria-label={`${itemLabel(item)}、${itemTimeLabel(item)}`}
+                    aria-label={`${itemLabel(item)}、${itemTimeLabel(item)}${transitionIssue ? `、無効: ${transitionIssue}` : ""}`}
                     aria-pressed={selectedItemIds.includes(item.id) || item.id === selectedItemId}
-                    title={`${itemLabel(item)} — ${itemTimeLabel(item)}`}
+                    title={`${itemLabel(item)} — ${itemTimeLabel(item)}${transitionIssue ? ` — 無効: ${transitionIssue}` : ""}`}
                     aria-disabled={editingDisabled || track.locked}
                     onfocus={() => (focusedItemId = item.id)}
                     onblur={() => { if (focusedItemId === item.id) focusedItemId = ""; }}
@@ -1081,6 +1094,7 @@
   .timeline-item-audio { border-color: #43747a; background: #243c40; }
   .timeline-item-caption { border-color: #83703d; background: #3c3524; }
   .timeline-item-transition { border-color: #725283; background: #34293d; }
+  .timeline-item-transition.timeline-item-invalid { border-color: #b9654d; background: #462b2b; }
   .timeline-item-effect { border-color: #875743; background: #3f2d25; }
   .item-label { display: block; overflow: hidden; font-size: 10px; line-height: 35px; text-overflow: ellipsis; padding: 0 7px; }
   .track-empty { position: absolute; top: 20px; left: 10px; color: #70796d; font-size: 10px; }

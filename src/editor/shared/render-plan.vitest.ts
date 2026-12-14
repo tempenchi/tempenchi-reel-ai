@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vite-plus/test";
+import { audioAutomationGain, hyperFramesAutomationPointCount } from "./audio-automation";
 import { migrateV1, parseV2, type EditPlanV2 } from "./edit-plan-v2";
 import { projectMigratedV2ToV1 } from "./project-v2-to-v1";
 // @ts-expect-error The shared preview/CLI entry point remains JavaScript.
@@ -21,6 +22,7 @@ import {
   moveTimelineItem,
   resizeTimelineItem,
   setLegacySceneTransition,
+  setTransitionType,
   splitTimelineItem,
 } from "./timeline-edit-operations";
 
@@ -35,6 +37,103 @@ const renderStyle: RenderStyle = {
   captionRadius: 0,
   titleFont: "sans-serif",
 };
+
+function nativeAudioTransitionPlan(
+  overlapFrames: number,
+  audioCrossfade = false,
+  linkedSide: "both" | "incoming" | "outgoing" = "both",
+  type: "crossfade" | "dip" = "crossfade",
+  durationFrames = 60,
+): EditPlanV2 {
+  const framing = { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } };
+  const incomingStartFrame = durationFrames - (type === "dip" ? 0 : overlapFrames);
+  const items: EditPlanV2["items"] = [
+    {
+      id: "outgoing",
+      trackId: "video",
+      type: "video",
+      asset: "assets/clip.mp4",
+      sourceStartFrame: 0,
+      startFrame: 0,
+      durationFrames,
+      ...(linkedSide !== "incoming" ? { groupId: "outgoing-link" } : {}),
+      settings: { framing, sourceAudio: { hasAudio: true, gain: 0.8 } },
+    },
+    {
+      id: "incoming",
+      trackId: "video",
+      type: "video",
+      asset: "assets/clip.mp4",
+      sourceStartFrame: 0,
+      startFrame: incomingStartFrame,
+      durationFrames,
+      ...(linkedSide !== "outgoing" ? { groupId: "incoming-link" } : {}),
+      settings: { framing, sourceAudio: { hasAudio: true, gain: 0.7 } },
+    },
+    {
+      id: "transition",
+      trackId: "transitions",
+      type: "transition",
+      startFrame: type === "dip" ? durationFrames - 12 : incomingStartFrame,
+      durationFrames: type === "dip" ? 24 : overlapFrames,
+      settings:
+        type === "dip"
+          ? { type, targetTrackId: "video", edgeDurationFrames: 12 }
+          : { type, targetTrackId: "video", audioCrossfade },
+    },
+  ];
+  const audioSettings = {
+    gain: 1,
+    fadeInFrames: 6,
+    fadeOutFrames: 9,
+    gainPoints: [
+      { frame: 0, value: 1, interpolation: "linear" as const },
+      { frame: durationFrames / 2, value: 0.5, interpolation: "linear" as const },
+      { frame: durationFrames, value: 1, interpolation: "hold" as const },
+    ],
+  };
+  if (linkedSide !== "incoming") {
+    items.push({
+      id: "audio-outgoing",
+      trackId: "audio",
+      type: "audio",
+      asset: "assets/clip.mp4",
+      sourceVideoItemId: "outgoing",
+      sourceStartFrame: 0,
+      startFrame: 0,
+      durationFrames,
+      groupId: "outgoing-link",
+      settings: structuredClone(audioSettings),
+    });
+  }
+  if (linkedSide !== "outgoing") {
+    items.push({
+      id: "audio-incoming",
+      trackId: "audio",
+      type: "audio",
+      asset: "assets/clip.mp4",
+      sourceVideoItemId: "incoming",
+      sourceStartFrame: 0,
+      startFrame: incomingStartFrame,
+      durationFrames,
+      groupId: "incoming-link",
+      settings: structuredClone(audioSettings),
+    });
+  }
+  return parseV2({
+    schemaVersion: 2,
+    sourceAudioLinksVersion: 1,
+    id: "native-audio-transition",
+    fps: 30,
+    style: "default",
+    tracks: [
+      { id: "video", type: "video", order: 0, visible: true, locked: false },
+      { id: "audio", type: "audio", order: 1, visible: true, locked: false, gain: 1, muted: false },
+      { id: "transitions", type: "transition", order: 2, visible: true, locked: false },
+    ],
+    items,
+  });
+}
 
 it("renders only the linked audio partner with a standalone video preview", () => {
   const plan = parseV2({
@@ -115,6 +214,816 @@ it("renders only the linked audio partner with a standalone video preview", () =
   expect(
     createV2RenderPlan(audioOnlyPlan, renderStyle, audioOnlyPartition).audioClips,
   ).toHaveLength(1);
+});
+
+it("switches only linked audio at the central overlap frame and preserves its own settings", () => {
+  const plan = nativeAudioTransitionPlan(3);
+  const partition = partitionV2RenderPlan(plan);
+  const rendered = createV2RenderPlan(plan, renderStyle, partition);
+  const outgoing = rendered.audioClips.find((clip) => clip.itemId === "audio-outgoing")!;
+  const incoming = rendered.audioClips.find((clip) => clip.itemId === "audio-incoming")!;
+  expect(outgoing).toMatchObject({ startFrame: 0, durationFrames: 60, sourceStartFrame: 0 });
+  expect(incoming).toMatchObject({ startFrame: 57, durationFrames: 60, sourceStartFrame: 0 });
+  expect(outgoing.fadeInFrames).toBe(6);
+  expect(outgoing.fadeOutFrames).toBe(9);
+  expect(outgoing.transitionGainPoints?.find((point) => point.frame === 58)?.value).toBe(1);
+  expect(outgoing.transitionGainPoints?.find((point) => point.frame === 59)?.value).toBe(0);
+  expect(incoming.transitionGainPoints?.find((point) => point.frame === 1)?.value).toBe(0);
+  expect(incoming.transitionGainPoints?.find((point) => point.frame === 2)?.value).toBe(1);
+
+  const serialized = JSON.parse(JSON.stringify(plan)) as EditPlanV2;
+  const reloaded = parseV2(serialized);
+  const reloadedPartition = partitionV2RenderPlan(reloaded);
+  const previewRenderPlan = createV2RenderPlan(reloaded, renderStyle, reloadedPartition);
+  const exportRenderPlan = createV2RenderPlan(reloaded, renderStyle, reloadedPartition);
+  expect(previewRenderPlan).toEqual(exportRenderPlan);
+  expect(renderPlanHtml(exportRenderPlan, "landscape")).toContain('id="audio-audio-incoming"');
+});
+
+it("combines optional linked audio crossfades with automation, leaves single-sided links alone, and ignores dip", () => {
+  const crossfade = nativeAudioTransitionPlan(30, true);
+  const rendered = createV2RenderPlan(crossfade, renderStyle, partitionV2RenderPlan(crossfade));
+  const outgoing = rendered.audioClips.find((clip) => clip.itemId === "audio-outgoing")!;
+  const incoming = rendered.audioClips.find((clip) => clip.itemId === "audio-incoming")!;
+  expect(outgoing.transitionGainPoints?.find((point) => point.frame === 30)?.value).toBe(1);
+  expect(audioAutomationGain(outgoing.transitionGainPoints ?? [], 45)).toBeCloseTo(0.5);
+  expect(outgoing.transitionGainPoints?.at(-1)?.value).toBe(0);
+  expect(incoming.transitionGainPoints?.[0]?.value).toBe(0);
+  expect(audioAutomationGain(incoming.transitionGainPoints ?? [], 15)).toBeCloseTo(0.5);
+  expect(audioAutomationGain(incoming.transitionGainPoints ?? [], 30)).toBe(1);
+  expect(outgoing.fadeInFrames).toBe(6);
+  expect(outgoing.fadeOutFrames).toBe(9);
+
+  for (const linkedSide of ["incoming", "outgoing"] as const) {
+    const oneSided = nativeAudioTransitionPlan(30, true, linkedSide);
+    const onlyAudioId = linkedSide === "incoming" ? "audio-incoming" : "audio-outgoing";
+    const originalPoints = oneSided.items.find((item) => item.id === onlyAudioId);
+    if (originalPoints?.type !== "audio") throw new Error("linked audio fixture is missing");
+    const oneSidedRendered = createV2RenderPlan(
+      oneSided,
+      renderStyle,
+      partitionV2RenderPlan(oneSided),
+    );
+    expect(
+      oneSidedRendered.audioClips.find((clip) => clip.itemId === onlyAudioId)?.gainPoints,
+    ).toEqual(originalPoints.settings.gainPoints);
+  }
+
+  const dip = nativeAudioTransitionPlan(0, true, "both", "dip");
+  const dipAudio = dip.items.find((item) => item.id === "audio-incoming");
+  if (dipAudio?.type !== "audio") throw new Error("dip audio fixture is missing");
+  const dipRendered = createV2RenderPlan(dip, renderStyle, partitionV2RenderPlan(dip));
+  expect(dipRendered.audioClips.find((clip) => clip.itemId === dipAudio.id)?.gainPoints).toEqual(
+    dipAudio.settings.gainPoints,
+  );
+
+  for (const hiddenTrackId of ["transitions", "video"]) {
+    const hidden = nativeAudioTransitionPlan(30, true);
+    hidden.tracks.find((track) => track.id === hiddenTrackId)!.visible = false;
+    const hiddenRendered = createV2RenderPlan(hidden, renderStyle, partitionV2RenderPlan(hidden));
+    const hiddenAudio = hidden.items.find((item) => item.id === "audio-outgoing");
+    if (hiddenAudio?.type !== "audio") throw new Error("hidden audio fixture is missing");
+    expect(
+      hiddenRendered.audioClips.find((clip) => clip.itemId === hiddenAudio.id)?.gainPoints,
+    ).toEqual(hiddenAudio.settings.gainPoints);
+  }
+});
+
+it("keeps long nonconstant audio crossfade automation within the point cap", () => {
+  const plan = nativeAudioTransitionPlan(600, true, "both", "crossfade", 1200);
+  const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+  expect(rendered.audioClips.every((clip) => (clip.gainPoints?.length ?? 0) <= 512)).toBe(true);
+});
+
+it("keeps both linked audio sources in a transition clip preview", () => {
+  const plan = nativeAudioTransitionPlan(15, true);
+  const preview = createClipPreviewPlan(plan, "transition");
+  expect(preview?.plan.items.map((item) => item.id)).toEqual([
+    "transition",
+    "outgoing",
+    "incoming",
+    "audio-outgoing",
+    "audio-incoming",
+  ]);
+  const previewPlan = parseV2(preview!.plan);
+  const rendered = createV2RenderPlan(previewPlan, renderStyle, partitionV2RenderPlan(previewPlan));
+  expect(rendered.audioClips.map((clip) => clip.itemId)).toEqual([
+    "audio-outgoing",
+    "audio-incoming",
+  ]);
+});
+
+it("keeps linked transition audio and its gain envelopes in all and clip previews", () => {
+  for (const audioCrossfade of [false, true]) {
+    const plan = nativeAudioTransitionPlan(30, audioCrossfade, "both", "crossfade", 300);
+    for (const item of plan.items) item.startFrame += 300;
+    for (const item of plan.items) {
+      if (item.type === "audio") {
+        item.settings.gainPoints = [
+          { frame: 0, value: 0, interpolation: "curve", curve: 1 },
+          { frame: 300, value: 1, interpolation: "hold" },
+        ];
+      }
+    }
+
+    const allRenderPlan = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+    const clipPreview = createClipPreviewPlan(plan, "transition");
+    expect(clipPreview?.offset).toBe(300);
+    expect(clipPreview?.plan.items.map((item) => item.id)).toEqual([
+      "transition",
+      "outgoing",
+      "incoming",
+      "audio-outgoing",
+      "audio-incoming",
+    ]);
+    const clipRenderPlan = createV2RenderPlan(
+      clipPreview!.plan,
+      renderStyle,
+      partitionV2RenderPlan(clipPreview!.plan),
+    );
+
+    for (const itemId of ["audio-outgoing", "audio-incoming"]) {
+      const fullAudio = allRenderPlan.audioClips.find((clip) => clip.itemId === itemId)!;
+      const previewAudio = clipRenderPlan.audioClips.find((clip) => clip.itemId === itemId)!;
+      const sourceAudio = plan.items.find((item) => item.id === itemId);
+      if (sourceAudio?.type !== "audio") throw new Error("source linked audio is missing");
+      expect(previewAudio.startFrame).toBe(fullAudio.startFrame - clipPreview!.offset);
+      expect(previewAudio.durationFrames).toBe(fullAudio.durationFrames);
+      expect(previewAudio.sourceStartFrame).toBe(fullAudio.sourceStartFrame);
+      expect(previewAudio.volume).toBe(fullAudio.volume);
+      expect(previewAudio.gainPoints).toEqual(fullAudio.gainPoints);
+      expect(fullAudio.volume * audioAutomationGain(fullAudio.gainPoints ?? [], 100)).toBeCloseTo(
+        sourceAudio.settings.gain * audioAutomationGain(sourceAudio.settings.gainPoints ?? [], 100),
+      );
+    }
+
+    const allHtml = renderPlanHtml(allRenderPlan, "landscape");
+    const clipHtml = renderPlanHtml(clipRenderPlan, "landscape");
+    for (const itemId of ["audio-outgoing", "audio-incoming"]) {
+      const readAudioTag = (html: string): string => {
+        const tag = html.match(new RegExp(`<audio id="audio-${itemId}"[^>]*>`))?.[0];
+        if (!tag) throw new Error(`rendered linked audio ${itemId} is missing`);
+        return tag;
+      };
+      const readAttribute = (tag: string, name: string): string | undefined =>
+        tag.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
+      const fullTag = readAudioTag(allHtml);
+      const clipTag = readAudioTag(clipHtml);
+      expect(
+        Number(readAttribute(fullTag, "data-start")) - clipPreview!.offset / plan.fps,
+      ).toBeCloseTo(Number(readAttribute(clipTag, "data-start")));
+      for (const attribute of [
+        "data-duration",
+        "data-media-start",
+        "data-volume",
+        "data-automation",
+      ]) {
+        expect(readAttribute(clipTag, attribute)).toBe(readAttribute(fullTag, attribute));
+      }
+    }
+
+    const incoming = allRenderPlan.audioClips.find((clip) => clip.itemId === "audio-incoming")!;
+    expect(incoming.volume * audioAutomationGain(incoming.gainPoints ?? [], 100)).toBeCloseTo(
+      incoming.volume / 81,
+    );
+  }
+
+  const ordinaryAudioPreview = createClipPreviewPlan(
+    nativeAudioTransitionPlan(30, true),
+    "audio-incoming",
+  );
+  const ordinaryAudio = ordinaryAudioPreview?.plan.items.find(
+    (item) => item.id === "audio-incoming",
+  );
+  expect(ordinaryAudio).not.toHaveProperty("groupId");
+  expect(ordinaryAudio).not.toHaveProperty("sourceVideoItemId");
+});
+
+it("keeps the adjacent transition envelope in a selected transition preview only for related audio", () => {
+  for (const audioCrossfade of [false, true]) {
+    const plan = nativeAudioTransitionPlan(30, audioCrossfade, "both", "crossfade", 300);
+    for (const item of plan.items) item.startFrame += 300;
+    plan.items.push(
+      {
+        id: "third",
+        trackId: "video",
+        type: "video",
+        asset: "assets/third.mp4",
+        sourceStartFrame: 0,
+        startFrame: 840,
+        durationFrames: 300,
+        groupId: "third-link",
+        settings: {
+          framing: { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } },
+          sourceAudio: { hasAudio: true, gain: 1 },
+        },
+      },
+      {
+        id: "audio-third",
+        trackId: "audio",
+        type: "audio",
+        asset: "assets/third.mp4",
+        sourceVideoItemId: "third",
+        sourceStartFrame: 0,
+        startFrame: 840,
+        durationFrames: 300,
+        groupId: "third-link",
+        settings: { gain: 1 },
+      },
+      {
+        id: "transition-second",
+        trackId: "transitions",
+        type: "transition",
+        startFrame: 840,
+        durationFrames: 30,
+        settings: { type: "crossfade", targetTrackId: "video", audioCrossfade },
+      },
+    );
+    const middleAudio = plan.items.find((item) => item.id === "audio-incoming");
+    if (middleAudio?.type !== "audio") throw new Error("middle linked audio is missing");
+    middleAudio.sourceVideoItemId = "incoming";
+    const audioSettings = { gain: 1, fadeInFrames: 0, fadeOutFrames: 0 };
+    middleAudio.settings = audioSettings;
+
+    const full = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+    const preview = createClipPreviewPlan(plan, "transition");
+    const clip = createV2RenderPlan(
+      preview!.plan,
+      renderStyle,
+      partitionV2RenderPlan(preview!.plan),
+    );
+    const fullMiddle = full.audioClips.find((item) => item.itemId === "audio-incoming")!;
+    const clipMiddle = clip.audioClips.find((item) => item.itemId === "audio-incoming")!;
+    const fullAudioTag = renderPlanHtml(full, "landscape").match(
+      /<audio id="audio-audio-incoming"[^>]*>/,
+    )?.[0];
+    const clipAudioTag = renderPlanHtml(clip, "landscape").match(
+      /<audio id="audio-audio-incoming"[^>]*>/,
+    )?.[0];
+    if (!fullAudioTag || !clipAudioTag) throw new Error("middle audio render output is missing");
+    expect(clipAudioTag.match(/data-automation="([^"]*)"/)?.[1]).toBe(
+      fullAudioTag.match(/data-automation="([^"]*)"/)?.[1],
+    );
+    const fullMiddleGain =
+      fullMiddle.volume *
+      audioAutomationGain(fullMiddle.gainPoints ?? [], 285) *
+      audioAutomationGain(fullMiddle.transitionGainPoints ?? [], 285);
+    const clipMiddleGain =
+      clipMiddle.volume *
+      audioAutomationGain(clipMiddle.gainPoints ?? [], 285) *
+      audioAutomationGain(clipMiddle.transitionGainPoints ?? [], 285);
+    expect(clipMiddleGain).toBeCloseTo(fullMiddleGain);
+    if (!audioCrossfade) expect(fullMiddleGain).toBe(0);
+    expect(preview!.plan.items.map((item) => item.id)).not.toContain("third");
+    expect(preview!.plan.items.map((item) => item.id)).not.toContain("audio-third");
+    expect(preview!.plan.items.map((item) => item.id)).not.toContain("transition-second");
+  }
+});
+
+it("keeps a 20-second source curve under the automation point cap with transitions", () => {
+  for (const audioCrossfade of [false, true]) {
+    const plan = nativeAudioTransitionPlan(30, audioCrossfade, "both", "crossfade", 600);
+    const incoming = plan.items.find((item) => item.id === "audio-incoming");
+    if (incoming?.type !== "audio") throw new Error("incoming linked audio is missing");
+    incoming.settings.gainPoints = [
+      { frame: 0, value: 0, interpolation: "curve", curve: 1 },
+      { frame: 600, value: 1, interpolation: "hold" },
+    ];
+    const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+    const fullAudio = rendered.audioClips.find((item) => item.itemId === incoming.id)!;
+    const gainPoints = fullAudio.gainPoints!;
+    expect(gainPoints.length).toBeLessThanOrEqual(512);
+    const clipPreview = createClipPreviewPlan(plan, "transition")!;
+    const clipRendered = createV2RenderPlan(
+      clipPreview.plan,
+      renderStyle,
+      partitionV2RenderPlan(clipPreview.plan),
+    );
+    const clipAudio = clipRendered.audioClips.find((item) => item.itemId === incoming.id)!;
+    expect(clipAudio.gainPoints).toEqual(gainPoints);
+    expect(clipAudio.transitionGainPoints).toEqual(fullAudio.transitionGainPoints);
+    for (const frame of [0, 15, 30, 100, 400, 600]) {
+      const expected =
+        audioAutomationGain(incoming.settings.gainPoints, frame) *
+        (audioCrossfade ? (frame < 30 ? frame / 30 : 1) : frame < 15 ? 0 : 1);
+      expect(
+        fullAudio.volume *
+          audioAutomationGain(gainPoints, frame) *
+          audioAutomationGain(fullAudio.transitionGainPoints ?? [], frame),
+      ).toBeCloseTo(expected);
+      expect(
+        clipAudio.volume *
+          audioAutomationGain(clipAudio.gainPoints ?? [], frame) *
+          audioAutomationGain(clipAudio.transitionGainPoints ?? [], frame),
+      ).toBeCloseTo(expected);
+    }
+    const fullHtml = renderPlanHtml(rendered, "landscape");
+    const fullTag = fullHtml.match(/<audio id="audio-audio-incoming"[^>]*>/)?.[0];
+    const clipHtml = renderPlanHtml(clipRendered, "landscape");
+    const clipTag = clipHtml.match(/<audio id="audio-audio-incoming"[^>]*>/)?.[0];
+    if (!fullTag || !clipTag) throw new Error("incoming audio render output is missing");
+    expect(clipTag.match(/data-automation="([^"]*)"/)?.[1]).toBe(
+      fullTag.match(/data-automation="([^"]*)"/)?.[1],
+    );
+    const groupId = fullAudio.transitionAudioGroupId!;
+    const fullGroup = fullHtml.match(new RegExp(`<hf-audio-group id="${groupId}"[^>]*>`))?.[0];
+    const clipGroup = clipHtml.match(new RegExp(`<hf-audio-group id="${groupId}"[^>]*>`))?.[0];
+    expect(fullGroup).toBeDefined();
+    expect(clipGroup).toBeDefined();
+    const readHtmlAutomation = (
+      tag: string,
+    ): Array<{
+      frame: number;
+      value: number;
+      interpolation: "linear" | "hold" | "curve";
+      curve?: number;
+    }> => {
+      const raw = tag.match(/data-automation="([^"]*)"/)?.[1];
+      if (!raw) return [];
+      return JSON.parse(raw.replaceAll("&quot;", '"')).lanes[0].points.map(
+        (point: { t: number; v: number; curve?: number }) => ({
+          frame: point.t * plan.fps,
+          value: point.v,
+          interpolation: point.curve === undefined ? "linear" : "curve",
+          ...(point.curve === undefined ? {} : { curve: point.curve }),
+        }),
+      );
+    };
+    const fullGroupTag = fullHtml.match(new RegExp(`<hf-audio-group id="${groupId}"[^>]*>`))?.[0];
+    const clipGroupTag = clipHtml.match(new RegExp(`<hf-audio-group id="${groupId}"[^>]*>`))?.[0];
+    if (!fullGroupTag || !clipGroupTag) throw new Error("audio group output is missing");
+    for (const frame of [0, 15, 29.5, 30, 100, 400, 600]) {
+      const expected =
+        audioAutomationGain(gainPoints, frame) *
+        (audioCrossfade ? (frame < 30 ? frame / 30 : 1) : frame < 15 ? 0 : 1);
+      const fullHtmlGain =
+        fullAudio.volume *
+        audioAutomationGain(readHtmlAutomation(fullTag), frame) *
+        audioAutomationGain(readHtmlAutomation(fullGroupTag), fullAudio.startFrame + frame);
+      const clipHtmlGain =
+        clipAudio.volume *
+        audioAutomationGain(readHtmlAutomation(clipTag), frame) *
+        audioAutomationGain(readHtmlAutomation(clipGroupTag), clipAudio.startFrame + frame);
+      expect(fullHtmlGain).toBeCloseTo(expected);
+      expect(clipHtmlGain).toBeCloseTo(expected);
+    }
+  }
+});
+
+it("keeps transition previews immutable and repeatable", () => {
+  const plan = nativeAudioTransitionPlan(30, true, "both", "crossfade", 300);
+  const outgoing = plan.items.find((item) => item.id === "audio-outgoing");
+  if (outgoing?.type !== "audio") throw new Error("outgoing linked audio is missing");
+  outgoing.settings.gainPoints = [
+    { frame: 0, value: 0.5, interpolation: "hold" },
+    { frame: 300, value: 0.5, interpolation: "hold" },
+  ];
+  const original = structuredClone(plan);
+  const full = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+  const previewA = createClipPreviewPlan(plan, "transition")!;
+  const previewB = createClipPreviewPlan(plan, "transition")!;
+  expect(plan).toEqual(original);
+  expect(previewB.plan).toEqual(previewA.plan);
+  const clipA = createV2RenderPlan(
+    previewA.plan,
+    renderStyle,
+    partitionV2RenderPlan(previewA.plan),
+  );
+  const clipB = createV2RenderPlan(
+    previewB.plan,
+    renderStyle,
+    partitionV2RenderPlan(previewB.plan),
+  );
+  const fullAudio = full.audioClips.find((item) => item.itemId === outgoing.id)!;
+  const clipAudio = clipA.audioClips.find((item) => item.itemId === outgoing.id)!;
+  expect(
+    fullAudio.volume *
+      audioAutomationGain(fullAudio.gainPoints ?? [], 285) *
+      audioAutomationGain(fullAudio.transitionGainPoints ?? [], 285),
+  ).toBeCloseTo(0.25);
+  expect(
+    clipAudio.volume *
+      audioAutomationGain(clipAudio.gainPoints ?? [], 285) *
+      audioAutomationGain(clipAudio.transitionGainPoints ?? [], 285),
+  ).toBeCloseTo(0.25);
+  expect(clipB.audioClips.find((item) => item.itemId === outgoing.id)?.gainPoints).toEqual(
+    clipAudio.gainPoints,
+  );
+  const fullTag = renderPlanHtml(full, "landscape").match(
+    /<audio id="audio-audio-outgoing"[^>]*>/,
+  )?.[0];
+  const clipTag = renderPlanHtml(clipA, "landscape").match(
+    /<audio id="audio-audio-outgoing"[^>]*>/,
+  )?.[0];
+  if (!fullTag || !clipTag) throw new Error("outgoing audio output is missing");
+  expect(clipTag.match(/data-automation="([^"]*)"/)?.[1]).toBe(
+    fullTag.match(/data-automation="([^"]*)"/)?.[1],
+  );
+});
+
+it("preserves a held source-gain step while applying an optional incoming fade", () => {
+  const plan = nativeAudioTransitionPlan(30, true, "both", "crossfade", 300);
+  const incoming = plan.items.find((item) => item.id === "audio-incoming");
+  if (incoming?.type !== "audio") throw new Error("incoming linked audio is missing");
+  incoming.settings.gainPoints = [
+    { frame: 0, value: 1, interpolation: "hold" },
+    { frame: 15, value: 0, interpolation: "hold" },
+    { frame: 300, value: 0, interpolation: "hold" },
+  ];
+  const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+  const clip = rendered.audioClips.find((item) => item.itemId === incoming.id)!;
+  const effectiveGain = (frame: number) =>
+    clip.volume *
+    audioAutomationGain(clip.gainPoints ?? [], frame) *
+    audioAutomationGain(clip.transitionGainPoints ?? [], frame);
+  expect(effectiveGain(14)).toBeCloseTo(14 / 30);
+  expect(effectiveGain(14.5)).toBeCloseTo(14.5 / 30);
+  expect(effectiveGain(15)).toBe(0);
+});
+
+it("keeps dense source-gain points when changing a transition and renders saved plans", () => {
+  const plan = nativeAudioTransitionPlan(30, true, "both", "crossfade", 600);
+  const sourcePoints = Array.from({ length: 512 }, (_, index) => {
+    const frame = index < 15 ? index : index + 1;
+    return {
+      frame,
+      value: index % 2,
+      interpolation: index === 511 ? ("hold" as const) : ("linear" as const),
+    };
+  });
+  for (const item of plan.items) {
+    if (item.type === "audio") item.settings.gainPoints = structuredClone(sourcePoints);
+  }
+  const original = structuredClone(plan);
+  const changed = setTransitionType(plan, "transition", "slide-left");
+  expect(plan).toEqual(original);
+  const rendered = createV2RenderPlan(changed, renderStyle, partitionV2RenderPlan(changed));
+  for (const item of changed.items) {
+    if (item.type !== "audio") continue;
+    expect(rendered.audioClips.find((clip) => clip.itemId === item.id)?.gainPoints).toEqual(
+      sourcePoints,
+    );
+  }
+});
+
+it("keeps dense source gain and transition gain in independent automation lanes", () => {
+  for (const audioCrossfade of [false, true]) {
+    const plan = nativeAudioTransitionPlan(30, audioCrossfade, "both", "crossfade", 600);
+    const originalById = new Map<string, number>();
+    for (const item of plan.items) {
+      if (item.type !== "audio") continue;
+      const points = Array.from({ length: 512 }, (_, frame) => ({
+        frame,
+        value: item.id === "audio-outgoing" ? 1 : frame < 15 ? 0.4 : frame % 2,
+        interpolation: frame === 511 ? ("hold" as const) : ("linear" as const),
+      }));
+      item.settings.gainPoints = points;
+      originalById.set(
+        item.id,
+        audioAutomationGain(points, item.id === "audio-outgoing" ? 582 : 12),
+      );
+    }
+    const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+    const html = renderPlanHtml(rendered, "landscape");
+    for (const itemId of ["audio-outgoing", "audio-incoming"]) {
+      const source = plan.items.find((item) => item.id === itemId);
+      if (source?.type !== "audio") throw new Error("linked audio source is missing");
+      const clip = rendered.audioClips.find((item) => item.itemId === itemId)!;
+      expect(clip.gainPoints).toEqual(source.settings.gainPoints);
+      expect(clip.transitionGainPoints).toBeDefined();
+      expect(clip.gainPoints).toHaveLength(512);
+      expect(clip.transitionGainPoints!.length).toBeLessThanOrEqual(512);
+      const baseLane = html.match(
+        new RegExp(`<audio id="audio-${itemId}"[^>]*data-automation="([^"]*)"`),
+      )?.[1];
+      if (!baseLane) throw new Error(`base volume automation for ${itemId} is missing`);
+      expect(JSON.parse(baseLane.replaceAll("&quot;", '"')).lanes[0].points).toHaveLength(512);
+      const expectedMultiplier =
+        itemId === "audio-incoming" ? (audioCrossfade ? 0.4 : 0) : audioCrossfade ? 0.6 : 1;
+      expect(
+        originalById.get(itemId)! *
+          audioAutomationGain(clip.transitionGainPoints!, itemId === "audio-outgoing" ? 582 : 12),
+      ).toBeCloseTo(itemId === "audio-incoming" && audioCrossfade ? 0.16 : expectedMultiplier);
+    }
+  }
+});
+
+it("reuses transition buses for non-overlapping clips and splits them at the point cap", () => {
+  const clipCount = 300;
+  const durationFrames = 100;
+  const overlapFrames = 10;
+  const framing = { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } };
+  const items: EditPlanV2["items"] = [];
+  for (let index = 0; index < clipCount; index += 1) {
+    const startFrame = index * (durationFrames - overlapFrames);
+    const videoId = `video-${index}`;
+    const audioId = `audio-${index}`;
+    const linkId = `source-${index}`;
+    items.push(
+      {
+        id: videoId,
+        trackId: "video",
+        type: "video",
+        asset: "assets/clip.mp4",
+        sourceStartFrame: 0,
+        startFrame,
+        durationFrames,
+        groupId: linkId,
+        settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+      },
+      {
+        id: audioId,
+        trackId: "audio",
+        type: "audio",
+        asset: "assets/clip.mp4",
+        sourceVideoItemId: videoId,
+        sourceStartFrame: 0,
+        startFrame,
+        durationFrames,
+        groupId: linkId,
+        settings: { gain: 1 },
+      },
+    );
+    if (index > 0) {
+      items.push({
+        id: `transition-${index}`,
+        trackId: "transitions",
+        type: "transition",
+        startFrame,
+        durationFrames: overlapFrames,
+        settings: { type: "crossfade", targetTrackId: "video", audioCrossfade: true },
+      });
+    }
+  }
+  const plan = parseV2({
+    schemaVersion: 2,
+    id: "transition-audio-bus-reuse",
+    fps: 30,
+    style: "default",
+    tracks: [
+      { id: "video", type: "video", order: 0, visible: true, locked: false },
+      { id: "transitions", type: "transition", order: 1, visible: true, locked: false },
+      { id: "audio", type: "audio", order: 2, visible: true, locked: false, gain: 1, muted: false },
+    ],
+    items,
+  });
+  const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+  expect(rendered.audioGroups!.length).toBeGreaterThan(2);
+  expect(rendered.audioGroups!.length).toBeLessThan(clipCount);
+  const groupsById = new Map(rendered.audioGroups!.map((group) => [group.id, group]));
+  const groupedClips = rendered.audioClips.filter((clip) => clip.transitionGainPoints);
+  expect(new Set(groupedClips.map((clip) => clip.transitionAudioGroupId)).size).toBe(
+    rendered.audioGroups!.length,
+  );
+  for (let leftIndex = 0; leftIndex < groupedClips.length; leftIndex += 1) {
+    const left = groupedClips[leftIndex]!;
+    expect(groupsById.has(left.transitionAudioGroupId!)).toBe(true);
+    expect(
+      rendered.audioGroups!.every(
+        (group) => hyperFramesAutomationPointCount(group.gainPoints) <= 512,
+      ),
+    ).toBe(true);
+    for (const right of groupedClips.slice(leftIndex + 1)) {
+      if (left.transitionAudioGroupId !== right.transitionAudioGroupId) continue;
+      expect(left.startFrame + left.durationFrames).toBeLessThanOrEqual(right.startFrame);
+    }
+    const group = groupsById.get(left.transitionAudioGroupId!)!;
+    for (const frame of [0, 5, 10, 50, 90, 95, 99.5]) {
+      expect(audioAutomationGain(group.gainPoints, left.startFrame + frame)).toBeCloseTo(
+        audioAutomationGain(left.transitionGainPoints!, frame),
+      );
+    }
+  }
+  expect(renderPlanHtml(rendered, "landscape").match(/<hf-audio-group /g)).toHaveLength(
+    rendered.audioGroups!.length,
+  );
+});
+
+it("keeps transition bus automation separate at a shared end/start frame", () => {
+  const framing = { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } };
+  for (const audioCrossfade of [false, true]) {
+    const items: EditPlanV2["items"] = [
+      {
+        id: "a-out",
+        trackId: "video-a",
+        type: "video",
+        asset: "assets/clip.mp4",
+        sourceStartFrame: 0,
+        startFrame: 0,
+        durationFrames: 100,
+        groupId: "a-out-link",
+        settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+      },
+      {
+        id: "a-in",
+        trackId: "video-a",
+        type: "video",
+        asset: "assets/clip.mp4",
+        sourceStartFrame: 0,
+        startFrame: 90,
+        durationFrames: 100,
+        groupId: "a-in-link",
+        settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+      },
+      {
+        id: "b-out",
+        trackId: "video-b",
+        type: "video",
+        asset: "assets/clip.mp4",
+        sourceStartFrame: 0,
+        startFrame: 180,
+        durationFrames: 20,
+        groupId: "b-out-link",
+        settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+      },
+      {
+        id: "b-in",
+        trackId: "video-b",
+        type: "video",
+        asset: "assets/clip.mp4",
+        sourceStartFrame: 0,
+        startFrame: 190,
+        durationFrames: 100,
+        groupId: "b-in-link",
+        settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+      },
+      {
+        id: "transition-a",
+        trackId: "transition-a",
+        type: "transition",
+        startFrame: 90,
+        durationFrames: 10,
+        settings: { type: "crossfade", targetTrackId: "video-a", audioCrossfade },
+      },
+      {
+        id: "transition-b",
+        trackId: "transition-b",
+        type: "transition",
+        startFrame: 190,
+        durationFrames: 10,
+        settings: { type: "crossfade", targetTrackId: "video-b", audioCrossfade },
+      },
+      ...(
+        [
+          ["audio-a-out", "a-out", "a-out-link", 0, 100],
+          ["audio-a-in", "a-in", "a-in-link", 90, 100],
+          ["audio-b-out", "b-out", "b-out-link", 180, 20],
+          ["audio-b-in", "b-in", "b-in-link", 190, 100],
+        ] as const
+      ).map(([id, sourceVideoItemId, groupId, startFrame, durationFrames]) => ({
+        id,
+        trackId: "audio",
+        type: "audio" as const,
+        asset: "assets/clip.mp4",
+        sourceVideoItemId,
+        sourceStartFrame: 0,
+        startFrame,
+        durationFrames,
+        groupId,
+        settings: { gain: 1 },
+      })),
+    ];
+    const plan = parseV2({
+      schemaVersion: 2,
+      id: "transition-audio-boundary",
+      fps: 30,
+      style: "default",
+      tracks: [
+        { id: "video-a", type: "video", order: 0, visible: true, locked: false },
+        { id: "transition-a", type: "transition", order: 1, visible: true, locked: false },
+        { id: "video-b", type: "video", order: 2, visible: true, locked: false },
+        { id: "transition-b", type: "transition", order: 3, visible: true, locked: false },
+        {
+          id: "audio",
+          type: "audio",
+          order: 4,
+          visible: true,
+          locked: false,
+          gain: 1,
+          muted: false,
+        },
+      ],
+      items,
+    });
+    const fullRender = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+    const fullAIn = fullRender.audioClips.find((clip) => clip.itemId === "audio-a-in")!;
+    const fullBIn = fullRender.audioClips.find((clip) => clip.itemId === "audio-b-in")!;
+    expect(fullAIn.transitionAudioGroupId).not.toBe(fullBIn.transitionAudioGroupId);
+    const fullHtml = renderPlanHtml(fullRender, "landscape");
+    const fullGroupTag = fullHtml.match(
+      new RegExp(`<hf-audio-group id="${fullAIn.transitionAudioGroupId}"[^>]*>`),
+    )?.[0];
+    if (!fullGroupTag) throw new Error("full render transition bus is missing");
+    const decodeHtmlAutomation = (tag: string) => {
+      const raw = tag.match(/data-automation="([^"]*)"/)?.[1];
+      if (!raw) return [];
+      return JSON.parse(raw.replaceAll("&quot;", '"')).lanes[0].points.map(
+        (point: { t: number; v: number; curve?: number }) => ({
+          frame: point.t * plan.fps,
+          value: point.v,
+          interpolation: point.curve === undefined ? "linear" : "curve",
+          ...(point.curve === undefined ? {} : { curve: point.curve }),
+        }),
+      );
+    };
+    const fullGroup = fullRender.audioGroups!.find(
+      (group) => group.id === fullAIn.transitionAudioGroupId,
+    )!;
+    for (const frame of [145, 189, 189.5]) {
+      const effective =
+        fullAIn.volume *
+        audioAutomationGain(fullAIn.gainPoints ?? [], frame - fullAIn.startFrame) *
+        audioAutomationGain(fullGroup.gainPoints, frame);
+      expect(effective).toBeCloseTo(1);
+      expect(
+        fullAIn.volume * audioAutomationGain(decodeHtmlAutomation(fullGroupTag), frame),
+      ).toBeCloseTo(1);
+    }
+
+    const preview = createClipPreviewPlan(plan, "audio-a-in")!;
+    const clipRender = createV2RenderPlan(
+      preview.plan,
+      renderStyle,
+      partitionV2RenderPlan(preview.plan),
+    );
+    const clipAIn = clipRender.audioClips.find((clip) => clip.itemId === "audio-a-in")!;
+    const clipHtml = renderPlanHtml(clipRender, "landscape");
+    const clipTag = clipHtml.match(/<audio id="audio-audio-a-in"[^>]*>/)?.[0];
+    if (!clipTag) throw new Error("single audio preview tag is missing");
+    const clipVolume = Number(clipTag.match(/data-volume="([^"]*)"/)?.[1] ?? "1");
+    const clipBasePoints = decodeHtmlAutomation(clipTag);
+    for (const frame of [55, 99, 99.5]) {
+      const clipEffective =
+        clipAIn.volume *
+        audioAutomationGain(clipAIn.gainPoints ?? [], frame) *
+        audioAutomationGain(
+          clipRender.audioGroups?.find((group) => group.id === clipAIn.transitionAudioGroupId)
+            ?.gainPoints ?? [],
+          clipAIn.startFrame + frame,
+        );
+      const clipHtmlEffective = clipVolume * audioAutomationGain(clipBasePoints, frame);
+      expect(clipEffective).toBeCloseTo(1);
+      expect(clipHtmlEffective).toBeCloseTo(1);
+    }
+  }
+});
+
+it("preserves a hold step and transition fade at fractional frame times in HTML", () => {
+  const plan = nativeAudioTransitionPlan(30, true, "both", "crossfade", 300);
+  for (const item of plan.items) item.startFrame += 300;
+  const incoming = plan.items.find((item) => item.id === "audio-incoming");
+  if (incoming?.type !== "audio") throw new Error("incoming linked audio is missing");
+  incoming.settings.gainPoints = [
+    { frame: 0, value: 1, interpolation: "hold" },
+    { frame: 15, value: 0, interpolation: "hold" },
+    { frame: 300, value: 0, interpolation: "hold" },
+  ];
+  const rendered = createV2RenderPlan(plan, renderStyle, partitionV2RenderPlan(plan));
+  const html = renderPlanHtml(rendered, "landscape");
+  const preview = createClipPreviewPlan(plan, "transition")!;
+  const previewRender = createV2RenderPlan(
+    preview.plan,
+    renderStyle,
+    partitionV2RenderPlan(preview.plan),
+  );
+  const previewHtml = renderPlanHtml(previewRender, "landscape");
+  const clip = rendered.audioClips.find((item) => item.itemId === incoming.id)!;
+  const groupId = clip.transitionAudioGroupId;
+  expect(groupId).toBeDefined();
+  const base = html.match(
+    new RegExp(`<audio id="audio-${incoming.id}"[^>]*data-automation="([^"]*)"`),
+  )?.[1];
+  const group = html.match(
+    new RegExp(`<hf-audio-group id="${groupId}"[^>]*data-automation="([^"]*)"`),
+  )?.[1];
+  if (!base || !group) throw new Error("independent automation lanes are missing from output");
+  const decode = (value: string) =>
+    JSON.parse(value.replaceAll("&quot;", '"')).lanes[0].points.map(
+      (point: { t: number; v: number; curve?: number }) => ({
+        frame: point.t * plan.fps,
+        value: point.v,
+        interpolation: point.curve === undefined ? "linear" : "curve",
+        ...(point.curve === undefined ? {} : { curve: point.curve }),
+      }),
+    );
+  const previewBase = previewHtml.match(
+    new RegExp(`<audio id="audio-${incoming.id}"[^>]*data-automation="([^"]*)"`),
+  )?.[1];
+  const previewGroup = previewHtml.match(
+    new RegExp(`<hf-audio-group id="${groupId}"[^>]*data-automation="([^"]*)"`),
+  )?.[1];
+  if (!previewBase || !previewGroup) throw new Error("preview automation lanes are missing");
+  const fullEffective =
+    clip.volume *
+    audioAutomationGain(decode(base), 14.5) *
+    audioAutomationGain(decode(group), incoming.startFrame + 14.5);
+  const previewClip = previewRender.audioClips.find((item) => item.itemId === incoming.id)!;
+  const previewEffective =
+    previewClip.volume *
+    audioAutomationGain(decode(previewBase), 14.5) *
+    audioAutomationGain(decode(previewGroup), previewClip.startFrame + 14.5);
+  expect(fullEffective).toBeCloseTo(14.5 / 30);
+  expect(previewEffective).toBeCloseTo(14.5 / 30);
 });
 
 it("renders split video and linked audio as separate source ranges", () => {
@@ -757,7 +1666,12 @@ it("requires a native transition to fit within its incoming visual", () => {
     },
   );
 
-  expect(() => partitionV2RenderPlan(parseV2(plan))).toThrow(/隣接クリップとトランジション区間/);
+  const invalidPartition = partitionV2RenderPlan(parseV2(plan));
+  expect(invalidPartition.transitions).toEqual([]);
+  expect(invalidPartition.transitionDiagnostics).toMatchObject([
+    { itemId: "transition", message: expect.stringContaining("隣接クリップ") },
+  ]);
+  expect(invalidPartition.durationFrames).toBe(1100);
 
   const incoming = plan.items.find((item) => item.id === "incoming");
   if (!incoming || incoming.type !== "image") throw new Error("incoming visual is missing");
@@ -815,7 +1729,7 @@ it("matches native transition clips only in renderer-sorted consecutive pairs", 
     },
   );
 
-  expect(() => partitionV2RenderPlan(parseV2(plan))).toThrow(/隣接クリップとトランジション区間/);
+  expect(partitionV2RenderPlan(parseV2(plan)).transitionDiagnostics).toHaveLength(1);
   plan.items = plan.items.filter((item) => item.id !== "intervening");
   expect(partitionV2RenderPlan(parseV2(plan)).transitions).toMatchObject([
     { itemId: "transition", fromItemId: "outgoing", toItemId: "incoming" },
@@ -823,7 +1737,7 @@ it("matches native transition clips only in renderer-sorted consecutive pairs", 
   const transition = plan.items.find((item) => item.id === "transition");
   if (transition?.type !== "transition") throw new Error("transition item is missing");
   transition.durationFrames = 12;
-  expect(() => partitionV2RenderPlan(parseV2(plan))).toThrow(/隣接クリップとトランジション区間/);
+  expect(partitionV2RenderPlan(parseV2(plan)).transitionDiagnostics).toHaveLength(1);
 });
 
 it("loads an old native transition without a target but rejects rendering it", () => {
@@ -869,7 +1783,9 @@ it("loads an old native transition without a target but rejects rendering it", (
     type: "transition",
     settings: { type: "crossfade" },
   });
-  expect(() => partitionV2RenderPlan(parsed)).toThrow(/settings\.targetTrackId/);
+  expect(partitionV2RenderPlan(parsed).transitionDiagnostics).toMatchObject([
+    { itemId: "native-transition", message: expect.stringContaining("対象の映像トラック") },
+  ]);
 });
 
 it("rejects V1 projection when a moved scene becomes final with an outgoing transition", () => {

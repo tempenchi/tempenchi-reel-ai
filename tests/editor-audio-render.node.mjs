@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { renderPlanHtml } from "../src/render-plan-html.mjs";
-import { dataRoot, sourceRoot } from "../scripts/project-utils.mjs";
+import { dataRoot, prepareRenderPlan, sourceRoot } from "../scripts/project-utils.mjs";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -101,7 +101,11 @@ test("HyperFrames exports V2 audio gain as 1x/2x RMS, preserves source offsets, 
 
     await fs.mkdir(stage);
     await fs.symlink(path.join(dataRoot, "assets"), path.join(stage, "assets"), "dir");
-    await fs.symlink(path.join(sourceRoot, "node_modules"), path.join(stage, "node_modules"), "dir");
+    await fs.symlink(
+      path.join(sourceRoot, "node_modules"),
+      path.join(stage, "node_modules"),
+      "dir",
+    );
 
     const renderPlan = {
       id: "audio-rms-contract",
@@ -250,7 +254,11 @@ test("HyperFrames keeps or shifts pitch at clip speed according to preservePitch
     ]);
     await fs.mkdir(stage);
     await fs.symlink(path.join(dataRoot, "assets"), path.join(stage, "assets"), "dir");
-    await fs.symlink(path.join(sourceRoot, "node_modules"), path.join(stage, "node_modules"), "dir");
+    await fs.symlink(
+      path.join(sourceRoot, "node_modules"),
+      path.join(stage, "node_modules"),
+      "dir",
+    );
 
     const renderPlan = {
       id: "audio-pitch-contract",
@@ -364,7 +372,11 @@ test("HyperFrames renders clip gain keyframe windows, a nonzero curve, and edge 
 
     await fs.mkdir(stage);
     await fs.symlink(path.join(dataRoot, "assets"), path.join(stage, "assets"), "dir");
-    await fs.symlink(path.join(sourceRoot, "node_modules"), path.join(stage, "node_modules"), "dir");
+    await fs.symlink(
+      path.join(sourceRoot, "node_modules"),
+      path.join(stage, "node_modules"),
+      "dir",
+    );
 
     const renderPlan = {
       id: "audio-keyframe-rms-contract",
@@ -460,6 +472,224 @@ test("HyperFrames renders clip gain keyframe windows, a nonzero curve, and edge 
     assert.ok(curveRatio > 0.72 && curveRatio < 0.88, `curve midpoint RMS ratio was ${curveRatio}`);
     assert.ok(finalRatio > 0.14 && finalRatio < 0.26, `final keyframe RMS ratio was ${finalRatio}`);
     assert.ok(fadeInEdge < base * 0.5, "automation replaced the requested fade-in");
+  } finally {
+    await fs.rm(assetPath, { force: true });
+    await fs.rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("HyperFrames reuses full-length transition bus WAVs across non-overlapping clips", async () => {
+  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "video-studio-audio-bus-reuse-"));
+  const assetName = `audio-bus-reuse-${process.pid}-${Date.now()}.mp4`;
+  const assetPath = path.join(dataRoot, "assets", "samples", assetName);
+  const assetRelativePath = `assets/samples/${assetName}`;
+  const wrapperPath = path.join(temporaryRoot, "ffmpeg-wrapper.cjs");
+  const logPath = path.join(temporaryRoot, "group-wavs.jsonl");
+  const clipCount = 8;
+  const clipDurationFrames = 6;
+  const overlapFrames = 1;
+  const clipStep = clipDurationFrames - overlapFrames;
+  const totalFrames = (clipCount - 1) * clipStep + clipDurationFrames;
+  const planItems = [];
+  const framing = { landscape: { x: 0.5, y: 0.5 }, portrait: { x: 0.5, y: 0.5 } };
+
+  try {
+    run("ffmpeg", [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=16x16:r=30:d=1",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=48000:duration=1",
+      "-shortest",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      assetPath,
+    ]);
+    await fs.writeFile(
+      wrapperPath,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const { spawnSync } = require('node:child_process');",
+        "const args = process.argv.slice(2);",
+        "const result = spawnSync(process.env.VIDEO_STUDIO_TEST_REAL_FFMPEG, args, { stdio: 'inherit' });",
+        "const output = args.at(-1);",
+        "if (result.status === 0 && path.basename(output).startsWith('group-') && output.endsWith('.wav')) {",
+        "  fs.appendFileSync(process.env.VIDEO_STUDIO_TEST_GROUP_WAV_LOG, JSON.stringify({ path: output, bytes: fs.statSync(output).size }) + '\\n');",
+        "}",
+        "process.exit(result.status ?? 1);",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    for (let index = 0; index < clipCount; index += 1) {
+      const startFrame = index * clipStep;
+      const videoId = `video-${index}`;
+      const linkId = `source-${index}`;
+      planItems.push(
+        {
+          id: videoId,
+          trackId: "video",
+          type: "video",
+          asset: assetRelativePath,
+          sourceStartFrame: 0,
+          startFrame,
+          durationFrames: clipDurationFrames,
+          groupId: linkId,
+          settings: { framing, sourceAudio: { hasAudio: true, gain: 1 } },
+        },
+        {
+          id: `audio-${index}`,
+          trackId: "audio",
+          type: "audio",
+          asset: assetRelativePath,
+          sourceVideoItemId: videoId,
+          sourceStartFrame: 0,
+          startFrame,
+          durationFrames: clipDurationFrames,
+          groupId: linkId,
+          settings: { gain: 1 },
+        },
+      );
+      if (index > 0) {
+        planItems.push({
+          id: `transition-${index}`,
+          trackId: "transitions",
+          type: "transition",
+          startFrame,
+          durationFrames: overlapFrames,
+          settings: { type: "crossfade", targetTrackId: "video", audioCrossfade: true },
+        });
+      }
+    }
+    const sourcePlan = {
+      schemaVersion: 2,
+      sourceAudioLinksVersion: 1,
+      id: "audio-bus-reuse",
+      fps: 30,
+      style: "clean",
+      tracks: [
+        { id: "video", type: "video", order: 0, visible: true, locked: false },
+        { id: "transitions", type: "transition", order: 1, visible: true, locked: false },
+        {
+          id: "audio",
+          type: "audio",
+          order: 2,
+          visible: true,
+          locked: false,
+          gain: 1,
+          muted: false,
+        },
+      ],
+      items: planItems,
+    };
+    const prepared = await prepareRenderPlan(sourcePlan);
+    assert.equal(prepared.renderPlan.audioClips.length, clipCount);
+    assert.equal(prepared.renderPlan.audioGroups.length, 2);
+
+    const baselineRenderPlan = structuredClone(prepared.renderPlan);
+    baselineRenderPlan.audioGroups = baselineRenderPlan.audioClips.map((clip) => {
+      const id = `baseline-${clip.itemId}`;
+      clip.transitionAudioGroupId = id;
+      return {
+        id,
+        gainPoints: clip.transitionGainPoints.map((point) => ({
+          ...point,
+          frame: point.frame + clip.startFrame,
+        })),
+      };
+    });
+    const hyperframes = path.join(sourceRoot, "node_modules", ".bin", "hyperframes");
+    const realFfmpeg = run("which", ["ffmpeg"]).stdout.toString("utf8").trim();
+    const environment = {
+      ...process.env,
+      HYPERFRAMES_FFMPEG_PATH: wrapperPath,
+      VIDEO_STUDIO_TEST_REAL_FFMPEG: realFfmpeg,
+      VIDEO_STUDIO_TEST_GROUP_WAV_LOG: logPath,
+    };
+    const renderAndMeasure = async (renderPlan, name) => {
+      const stage = path.join(temporaryRoot, name);
+      await fs.mkdir(stage);
+      await fs.symlink(path.join(dataRoot, "assets"), path.join(stage, "assets"), "dir");
+      await fs.symlink(
+        path.join(sourceRoot, "node_modules"),
+        path.join(stage, "node_modules"),
+        "dir",
+      );
+      await fs.writeFile(path.join(stage, "index.html"), renderPlanHtml(renderPlan, "landscape"));
+      await fs.writeFile(path.join(stage, "meta.json"), JSON.stringify({ id: name, name }));
+      await fs.rm(logPath, { force: true });
+      run(
+        hyperframes,
+        [
+          "render",
+          "--output",
+          path.join(temporaryRoot, `${name}.mp4`),
+          "--fps",
+          "30",
+          "--workers",
+          "1",
+          "--quality",
+          "draft",
+          "--resolution",
+          "landscape",
+        ],
+        { cwd: stage, env: environment },
+      );
+      return {
+        output: path.join(temporaryRoot, `${name}.mp4`),
+        groupWavs: (await fs.readFile(logPath, "utf8"))
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line)),
+      };
+    };
+    const before = await renderAndMeasure(baselineRenderPlan, "before-bus-reuse");
+    const after = await renderAndMeasure(prepared.renderPlan, "after-bus-reuse");
+    const beforeBytes = before.groupWavs.reduce((total, entry) => total + entry.bytes, 0);
+    const afterBytes = after.groupWavs.reduce((total, entry) => total + entry.bytes, 0);
+    assert.equal(
+      before.groupWavs.length,
+      clipCount,
+      "baseline should create one full-duration WAV per clip bus",
+    );
+    assert.equal(
+      after.groupWavs.length,
+      2,
+      "reused buses should match the maximum simultaneous clips",
+    );
+    assert.ok(
+      afterBytes < beforeBytes / 2,
+      `expected smaller WAV total: ${beforeBytes} -> ${afterBytes}`,
+    );
+    for (let index = 0; index < clipCount; index += 1) {
+      const centerSeconds = (index * clipStep + clipDurationFrames / 2) / 30;
+      const beforeRms = rmsOf(decodeWindow(before.output, centerSeconds - 0.04, 0.08));
+      const afterRms = rmsOf(decodeWindow(after.output, centerSeconds - 0.04, 0.08));
+      const ratio = afterRms / beforeRms;
+      assert.ok(
+        ratio > 0.98 && ratio < 1.02,
+        `clip ${index} RMS changed after bus reuse: ${ratio}`,
+      );
+    }
+    assert.equal(totalFrames, prepared.renderPlan.durationFrames);
   } finally {
     await fs.rm(assetPath, { force: true });
     await fs.rm(temporaryRoot, { recursive: true, force: true });
