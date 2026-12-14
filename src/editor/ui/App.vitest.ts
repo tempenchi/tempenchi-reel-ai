@@ -2105,11 +2105,133 @@ it("shows the supported editor shortcuts beside the history controls", async () 
   expect(help.textContent).toContain("プレビュー再生 / 停止");
   expect(help.textContent).toContain("W");
   expect(help.textContent).toContain("タイムラインの先頭へ移動");
+  expect(help.textContent).toContain("Backspace");
+  expect(help.textContent).toContain("選択クリップを削除");
+  expect(help.textContent).toContain("選択クリップを再生ヘッド位置で分割");
+  expect(help.textContent).toContain("⌘ S");
+  expect(help.textContent).toContain("保存");
   expect(help.textContent).toContain("⌘ Z");
   expect(help.textContent).toContain("元に戻す");
   expect(help.textContent).toContain("⌘ ⇧ Z");
   expect(help.textContent).toContain("やり直す");
 
+  await view.close();
+});
+
+it("deletes the selected clip with Backspace or Delete and splits it with S", async () => {
+  const api: EditorPlanApi = {
+    load: async () => snapshot(sampleVideoPlan()),
+    save: async (plan) => snapshot(plan),
+    preview: async () => "<html></html>",
+  };
+  const view = render(api);
+  await settle();
+  const key = (value: string) => {
+    const event = new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    return event;
+  };
+
+  view.target.querySelector<HTMLElement>("[data-item-id='video-one']")!.click();
+  const playhead = view.target.querySelector<HTMLInputElement>("[data-testid='playhead-slider']")!;
+  playhead.value = "15";
+  playhead.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  expect(key("s").defaultPrevented).toBe(true);
+  flushSync();
+  expect(view.target.querySelectorAll(".timeline-item-video")).toHaveLength(2);
+
+  const undo = view.target.querySelector<HTMLButtonElement>("button[aria-label='元に戻す']")!;
+  undo.click();
+  flushSync();
+  expect(key("Backspace").defaultPrevented).toBe(true);
+  flushSync();
+  expect(view.target.querySelectorAll(".timeline-item-video")).toHaveLength(0);
+
+  await view.close();
+
+  const deleteView = render(api);
+  await settle();
+  deleteView.target.querySelector<HTMLElement>("[data-item-id='video-one']")!.click();
+  expect(key("Delete").defaultPrevented).toBe(true);
+  flushSync();
+  expect(deleteView.target.querySelectorAll(".timeline-item-video")).toHaveLength(0);
+  await deleteView.close();
+});
+
+it("saves the current draft with Cmd+S, including while editing the title", async () => {
+  const savedPlans: EditPlanV2[] = [];
+  const api: EditorPlanApi = {
+    load: async () => snapshot(),
+    save: async (plan, revision) => {
+      savedPlans.push(structuredClone(plan));
+      return snapshot(plan, `${revision}-saved`);
+    },
+    preview: async () => "<html></html>",
+  };
+  const view = render(api);
+  await settle();
+  const title = view.target.querySelector<HTMLInputElement>("#project-title")!;
+  title.value = "ショートカット保存";
+  title.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+
+  const event = new KeyboardEvent("keydown", {
+    key: "s",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  title.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  await settle();
+  expect(savedPlans).toHaveLength(1);
+  expect(savedPlans[0]?.title).toBe("ショートカット保存");
+  expect(view.target.querySelector('[role="status"]')?.textContent).toContain("保存済み");
+  await view.close();
+});
+
+it("waits for inspector duration validation before saving with Cmd+S", async () => {
+  const initialPlan = sampleVideoPlan();
+  const savedPlans: EditPlanV2[] = [];
+  const api: EditorPlanApi = {
+    load: async () => snapshot(initialPlan),
+    save: async (plan, revision) => {
+      savedPlans.push(structuredClone(plan));
+      return snapshot(plan, `${revision}-saved`);
+    },
+    preview: async () => "<html></html>",
+  };
+  const view = render(api);
+  await settle();
+  view.target.querySelector<HTMLElement>("[data-item-id='video-one']")!.click();
+  await settle();
+  const duration = view.target.querySelector<HTMLInputElement>(
+    "[data-testid='item-duration-frames']",
+  )!;
+  duration.focus();
+  duration.value = "20";
+  duration.dispatchEvent(new Event("change", { bubbles: true }));
+
+  const event = new KeyboardEvent("keydown", {
+    key: "s",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  duration.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "s",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await settle();
+  expect(savedPlans).toHaveLength(1);
+  expect(savedPlans[0]?.items.find((item) => item.id === "video-one")?.durationFrames).toBe(20);
   await view.close();
 });
 

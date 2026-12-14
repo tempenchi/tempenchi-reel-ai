@@ -168,6 +168,7 @@
   const captionPlanMeasurementWaiters = new Map<number, (succeeded: boolean) => void>();
   const settledCaptionPlanMeasurements = new Map<number, boolean>();
   let pendingCaptionEdits: Array<() => void> = [];
+  const pendingInspectorEdits = new Set<Promise<void>>();
   let applyingPendingCaptionEdits = false;
   let saveAfterCaptionMeasurement = false;
   let selectedAsset = $state<AssetCatalogEntry | undefined>(undefined);
@@ -308,11 +309,38 @@
 
   function handleEditorKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.repeat || event.isComposing) return;
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "s"
+    ) {
+      event.preventDefault();
+      void savePlan();
+      return;
+    }
+
     const target = event.target as HTMLElement | null;
     if (
       target?.nodeType === 1 &&
       (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']"))
     ) return;
+
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.key === "Backspace" || event.key === "Delete") {
+        if (!selectedItemId) return;
+        event.preventDefault();
+        deleteSelectedTimelineItem();
+        return;
+      }
+      if (event.key.toLowerCase() === "s") {
+        const selected = plan?.items.find((item) => item.id === selectedItemId);
+        if (!selectedItemId || (selected?.type !== "video" && selected?.type !== "audio")) return;
+        event.preventDefault();
+        splitTimelineItemFromUi(selectedItemId, playheadFrame);
+        return;
+      }
+    }
 
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "w") {
       event.preventDefault();
@@ -1461,6 +1489,11 @@
     });
   }
 
+  function trackInspectorEdit(edit: Promise<void>): void {
+    pendingInspectorEdits.add(edit);
+    void edit.finally(() => pendingInspectorEdits.delete(edit));
+  }
+
   function addSelectedAsset(assetPath: string, trackId?: string): void {
     if (!plan || !history || busyHistory || !selectedAssetMetadata || selectedAssetMetadata.asset !== assetPath) return;
     if (captionPlanMeasurementRequest) {
@@ -1696,6 +1729,14 @@
   }
 
   async function savePlan(): Promise<void> {
+    if (busyHistory) return;
+    const activeElement = document.activeElement;
+    if (activeElement instanceof HTMLElement && activeElement.closest(".inspector-dock")) {
+      activeElement.blur();
+    }
+    while (pendingInspectorEdits.size > 0) {
+      await Promise.all(pendingInspectorEdits);
+    }
     if (busyHistory) return;
     if (captionPlacementRequest) {
       settleCaptionPlacementMeasurement(captionPlacementRequest.requestId, false);
@@ -2102,6 +2143,9 @@
           <dl>
             <dt><kbd>Space</kbd></dt><dd>プレビュー再生 / 停止</dd>
             <dt><kbd>W</kbd></dt><dd>タイムラインの先頭へ移動</dd>
+            <dt><kbd>Backspace</kbd> / <kbd>Delete</kbd></dt><dd>選択クリップを削除</dd>
+            <dt><kbd>S</kbd></dt><dd>選択クリップを再生ヘッド位置で分割</dd>
+            <dt><kbd>⌘ S</kbd></dt><dd>保存</dd>
             <dt><kbd>⌘ Z</kbd></dt><dd>元に戻す</dd>
             <dt><kbd>⌘ ⇧ Z</kbd></dt><dd>やり直す</dd>
           </dl>
@@ -2301,7 +2345,7 @@
           editingDisabled={busyHistory}
           assetPreviewActive={previewMode === "asset"}
           sourceDurationFrames={selectedItemSourceDurationFrames}
-          onSetDurationFrames={resizeTimelineItemFromUi}
+          onSetDurationFrames={(itemId, frames) => trackInspectorEdit(resizeTimelineItemFromUi(itemId, frames))}
           onSetPlaybackSpeed={updateMediaPlaybackSpeed}
           onSetPitchPreservation={updateMediaPitchPreservation}
           onSetTransitionType={updateTransitionType}
@@ -2312,8 +2356,8 @@
           onSetEffectSettings={updateEffectSettings}
           onEffectSettingsError={setEffectSettingsError}
           onDeleteItem={deleteSelectedTimelineItem}
-          onSetSourceStartFrame={updateMediaSourceStart}
-          onSetSourceEndFrame={updateMediaSourceEnd}
+          onSetSourceStartFrame={(itemId, frame) => trackInspectorEdit(updateMediaSourceStart(itemId, frame))}
+          onSetSourceEndFrame={(itemId, frame) => trackInspectorEdit(updateMediaSourceEnd(itemId, frame))}
           onSetAudioFadeFrames={updateAudioFade}
           onAddAudioGainPoint={addAudioGainPoint}
           onUpdateAudioGainPoint={updateAudioGainPoint}
