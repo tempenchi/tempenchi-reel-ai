@@ -14,14 +14,11 @@
     ZoomAnimationV2,
   } from "../shared/edit-plan-v2";
   import presetStyles from "../../styles/presets.json";
-  import {
-    getAdjacentVisualPairs,
-    nativeTransitionMatchesVisualPair,
-    parseV2,
-  } from "../shared/edit-plan-v2";
+  import { parseV2 } from "../shared/edit-plan-v2";
   import { secondsToFrames } from "../shared/asset-types";
   import { clampCaptionPlacement } from "../shared/caption-layout";
   import {
+    addNativeTransitionAtCut,
     addTimelineItem,
     deleteTimelineItem,
     linkTimelineItems,
@@ -32,6 +29,7 @@
     setEffectSettings,
     setLegacySceneTransition,
     setTransitionDuration,
+    setTransitionAudioCrossfade,
     setTransitionTargetTrack,
     setTransitionType,
     unlinkTimelineItem,
@@ -603,6 +601,10 @@
     updateMediaTrim(() => setTransitionDuration(plan!, itemId, frame));
   }
 
+  function updateTransitionAudioCrossfade(itemId: string, enabled: boolean): void {
+    updateMediaTrim(() => setTransitionAudioCrossfade(plan!, itemId, enabled));
+  }
+
   function updateSceneTransition(baseItemId: string, type: TransitionSelectionV2, frame: number): void {
     updateMediaTrim(() => setLegacySceneTransition(plan!, baseItemId, type, frame, createEditId));
   }
@@ -659,52 +661,14 @@
       pendingCaptionEdits.push(() => addTransition(outgoingId));
       return;
     }
-    const outgoing = plan?.items.find((item) => item.id === outgoingId);
-    if (!plan || (outgoing?.type !== "video" && outgoing?.type !== "image")) return;
-    const boundary = outgoing.startFrame + outgoing.durationFrames;
-    const incoming = getAdjacentVisualPairs(plan, outgoing.trackId).find(
-      ([from, to]) => from.id === outgoing.id && to.startFrame === boundary,
-    )?.[1];
-    if (!incoming) {
-      editError = "同じ映像トラック上に隣接するクリップが見つかりません。";
-      return;
-    }
-    const edgeFrames = Math.min(12, outgoing.durationFrames - 1, Math.floor(incoming.durationFrames / 2));
-    if (edgeFrames < 1) {
-      editError = "トランジションを作成するには前後のクリップに十分な尺が必要です。";
-      return;
-    }
-    if (plan.items.some(
-      (item) =>
-        item.type === "transition" &&
-        nativeTransitionMatchesVisualPair(item, outgoing, incoming),
-    )) {
-      editError = "このカットにはすでにトランジションがあります。";
-      return;
-    }
-    const next = clonePlanSnapshot(plan);
-    let track = next.tracks.find((candidate) => candidate.type === "transition" && candidate.visible && !candidate.locked);
-    if (!track) {
-      track = {
-        id: createEditId("track"),
-        type: "transition",
-        order: Math.max(-1, ...next.tracks.map((candidate) => candidate.order)) + 1,
-        visible: true,
-        locked: false,
-      };
-      next.tracks.push(track);
-    }
-    const item: Item = {
-      id: createEditId("item"),
-      trackId: track.id,
-      type: "transition",
-      startFrame: boundary - edgeFrames,
-      durationFrames: edgeFrames * 2,
-      settings: { type: "dip", targetTrackId: outgoing.trackId, edgeDurationFrames: edgeFrames },
-    };
-    next.items.push(item);
-    const added = applyTimelineEdit(() => parseV2(next));
-    const addedItem = added?.items.find((candidate) => candidate.id === item.id);
+    if (!plan) return;
+    let itemId = "";
+    const added = applyTimelineEdit(() => {
+      const result = addNativeTransitionAtCut(plan!, outgoingId, createEditId);
+      itemId = result.itemId;
+      return result.plan;
+    });
+    const addedItem = added?.items.find((candidate) => candidate.id === itemId);
     if (addedItem) selectTimelineItem(addedItem);
   }
 
@@ -2343,6 +2307,7 @@
           onSetTransitionType={updateTransitionType}
           onSetTransitionTargetTrack={updateTransitionTargetTrack}
           onSetTransitionDurationFrames={updateTransitionDuration}
+          onSetTransitionAudioCrossfade={updateTransitionAudioCrossfade}
           onSetSceneTransition={updateSceneTransition}
           onSetEffectSettings={updateEffectSettings}
           onEffectSettingsError={setEffectSettingsError}

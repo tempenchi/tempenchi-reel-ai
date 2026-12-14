@@ -49,6 +49,7 @@
     onSetTransitionType?: (itemId: string, type: TransitionSelectionV2) => void;
     onSetTransitionTargetTrack?: (itemId: string, trackId: string) => void;
     onSetTransitionDurationFrames?: (itemId: string, durationFrames: number) => void;
+    onSetTransitionAudioCrossfade?: (itemId: string, enabled: boolean) => void;
     onSetSceneTransition?: (baseItemId: string, type: TransitionSelectionV2, durationFrames: number) => void;
     onSetEffectSettings?: (itemId: string, effectType: string, parameters: Record<string, JsonValue>) => void;
     onEffectSettingsError?: (message: string) => void;
@@ -124,6 +125,7 @@
     onSetTransitionType,
     onSetTransitionTargetTrack,
     onSetTransitionDurationFrames,
+    onSetTransitionAudioCrossfade,
     onSetSceneTransition,
     onSetEffectSettings,
     onEffectSettingsError,
@@ -1274,6 +1276,26 @@
               />
             </dd>
           </div>
+          {#if !selectedTransitionWrapper}
+            <div class="wide">
+              <dt>リンク音声</dt>
+              <dd>
+                <label>
+                  <input
+                    type="checkbox"
+                    data-testid="transition-audio-crossfade"
+                    checked={selectedItem.settings.audioCrossfade ?? false}
+                    disabled={editorDisabled || selectedTrack?.locked || selectedItem.settings.type === "dip"}
+                    onchange={(event) => onSetTransitionAudioCrossfade?.(selectedItem.id, event.currentTarget.checked)}
+                  />
+                  音声もクロスフェード
+                </label>
+                {#if selectedItem.settings.type === "dip"}
+                  <small>dipは映像の重なりを作らないため、リンク音声は映像のまま切り替わります。</small>
+                {/if}
+              </dd>
+            </div>
+          {/if}
         {:else if selectedItem.type === "effect"}
           <div>
             <dt>エフェクト</dt>

@@ -62,7 +62,8 @@ function renderMedia(
   const volume = isBase && media.hasAudio === true ? (media.volume ?? 1) : 0;
   const audioAttributes =
     isBase && media.hasAudio === true ? 'data-has-audio="true" playsinline' : "muted playsinline";
-  const speedAttribute = media.speed === undefined || media.speed === 1 ? "" : ` data-playback-rate="${media.speed}"`;
+  const speedAttribute =
+    media.speed === undefined || media.speed === 1 ? "" : ` data-playback-rate="${media.speed}"`;
   const pitchAttribute = media.preservePitch === false ? ' data-preserve-pitch="false"' : "";
   return `<video id="${id}" class="clip" data-start="${start}" data-duration="${duration}" data-track-index="${trackIndex}" data-media-start="${mediaStart}"${speedAttribute}${pitchAttribute} data-volume="${escapeAttribute(volume)}"${itemAttribute} ${audioAttributes} src="${src}" style="${style}"></video>`;
 }
@@ -219,7 +220,8 @@ function renderNativeMedia(node, { trackIndex, zIndex, fps, aspect, transitions 
       ? ""
       : ` data-zoom-keyframes="${escapeAttribute(JSON.stringify(node.zoomAnimation.keyframes))}"`;
   const itemAttribute = ` data-render-item-id="${escapeAttribute(node.itemId)}"`;
-  const speedAttribute = node.speed === undefined || node.speed === 1 ? "" : ` data-playback-rate="${node.speed}"`;
+  const speedAttribute =
+    node.speed === undefined || node.speed === 1 ? "" : ` data-playback-rate="${node.speed}"`;
   const media =
     node.mediaType === "image"
       ? `<img id="${node.id}" class="clip native-media" data-start="${start}" data-duration="${duration}" data-track-index="${trackIndex}"${itemAttribute}${zoomData} src="${src}" alt="" style="${style}" />`
@@ -291,11 +293,16 @@ export function renderPlanHtml(renderPlan, aspect) {
   if (unknownNode)
     throw new Error(`未対応のレンダーノードです: ${unknownNode.itemId ?? unknownNode.kind}`);
   const hasPlaybackSettings =
-    renderPlan.audioClips.some((clip) => clip.speed !== undefined || clip.preservePitch === false) ||
+    renderPlan.audioClips.some(
+      (clip) => clip.speed !== undefined || clip.preservePitch === false,
+    ) ||
     nativeNodes.some((node) => node.speed !== undefined && node.speed !== 1) ||
-    scenes.some((scene) => [scene, ...(scene.layers ?? [])].some((media) =>
-      (media.speed !== undefined && media.speed !== 1) || media.preservePitch === false,
-    ));
+    scenes.some((scene) =>
+      [scene, ...(scene.layers ?? [])].some(
+        (media) =>
+          (media.speed !== undefined && media.speed !== 1) || media.preservePitch === false,
+      ),
+    );
   const playbackInitialization = hasPlaybackSettings
     ? `
     document.querySelectorAll(".clip[data-playback-rate]").forEach((clip) => {
@@ -755,6 +762,9 @@ export function renderPlanHtml(renderPlan, aspect) {
   const soundClips = renderPlan.audioClips.map((clip) => {
     const trackAttribute =
       clip.trackId === undefined ? "" : ` data-track-id="${escapeAttribute(clip.trackId)}"`;
+    const audioGroupAttribute = clip.transitionAudioGroupId
+      ? ` data-audio-group="${escapeAttribute(clip.transitionAudioGroupId)}"`
+      : "";
     const fadeInAttribute =
       clip.fadeInFrames === undefined || clip.fadeInFrames === 0
         ? ""
@@ -768,9 +778,14 @@ export function renderPlanHtml(renderPlan, aspect) {
       : undefined;
     const automationAttribute =
       automation === undefined ? "" : ` data-automation="${escapeAttribute(automation)}"`;
-    const speedAttribute = clip.speed === undefined || clip.speed === 1 ? "" : ` data-playback-rate="${clip.speed}"`;
+    const speedAttribute =
+      clip.speed === undefined || clip.speed === 1 ? "" : ` data-playback-rate="${clip.speed}"`;
     const pitchAttribute = clip.preservePitch === false ? ' data-preserve-pitch="false"' : "";
-    return `<audio id="${clip.id}" data-start="${toSeconds(clip.startFrame, renderPlan.fps)}" data-duration="${toSeconds(clip.durationFrames, renderPlan.fps)}" data-track-index="${nextTrackIndex++}"${trackAttribute} data-media-start="${toSeconds(clip.sourceStartFrame, renderPlan.fps)}"${speedAttribute}${pitchAttribute} data-volume="${escapeAttribute(clip.volume)}"${fadeInAttribute}${fadeOutAttribute}${automationAttribute} src="${escapeAttribute(publicAsset(clip.asset))}"></audio>`;
+    return `<audio id="${clip.id}" data-start="${toSeconds(clip.startFrame, renderPlan.fps)}" data-duration="${toSeconds(clip.durationFrames, renderPlan.fps)}" data-track-index="${nextTrackIndex++}"${trackAttribute}${audioGroupAttribute} data-media-start="${toSeconds(clip.sourceStartFrame, renderPlan.fps)}"${speedAttribute}${pitchAttribute} data-volume="${escapeAttribute(clip.volume)}"${fadeInAttribute}${fadeOutAttribute}${automationAttribute} src="${escapeAttribute(publicAsset(clip.asset))}"></audio>`;
+  });
+  const audioGroupElements = (renderPlan.audioGroups ?? []).map((group) => {
+    const automation = JSON.stringify(toHyperFramesAutomation(group.gainPoints, renderPlan.fps));
+    return `<hf-audio-group id="${escapeAttribute(group.id)}" data-automation="${escapeAttribute(automation)}"></hf-audio-group>`;
   });
 
   return `<!doctype html>
@@ -800,7 +815,7 @@ export function renderPlanHtml(renderPlan, aspect) {
 <body>
   <div id="root" data-composition-id="${rootId}" data-start="0" data-duration="${toSeconds(durationFrames, renderPlan.fps)}" data-width="${width}" data-height="${height}" data-fps="${renderPlan.fps}">
     ${visualContent}
-    ${soundClips.join("\n")}
+    ${audioGroupElements.length === 0 ? "" : `${audioGroupElements.join("\n")}\n    `}${soundClips.join("\n")}
   </div>
   <script>
     window.__timelines = window.__timelines || {};

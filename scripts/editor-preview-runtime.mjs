@@ -67,6 +67,9 @@ export const previewRuntime = `
   );
   const audioGraphs = new Map();
   const automationPoints = new WeakMap();
+  const audioGroups = new Map(
+    [...document.querySelectorAll("hf-audio-group[id]")].map((group) => [group.id, group]),
+  );
   let soloTrackIds = new Set();
   const reportedAudioErrors = new Set();
   const AudioContextType = window.AudioContext ?? window.webkitAudioContext;
@@ -186,7 +189,14 @@ export const previewRuntime = `
       return undefined;
     }
     const automationGain = audioAutomationGain(points, localTime * fps);
-    const totalGain = volume * automationGain * fadeInGain * fadeOutGain;
+    const audioGroup = audioGroups.get(clip.dataset.audioGroup);
+    const groupPoints = audioGroup ? readAutomationPoints(audioGroup) : [];
+    if (groupPoints === null) {
+      silenceInvalidGain(clip);
+      return undefined;
+    }
+    const transitionGain = audioAutomationGain(groupPoints, timelineTime * fps);
+    const totalGain = volume * automationGain * transitionGain * fadeInGain * fadeOutGain;
     if (!Number.isFinite(totalGain)) {
       reportAudioError("gain", new Error("実効音量が有限値ではありません"));
       silenceInvalidGain(clip);

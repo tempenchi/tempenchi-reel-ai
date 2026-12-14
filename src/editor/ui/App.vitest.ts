@@ -6003,8 +6003,33 @@ it("adds a native transition at a visual cut and selects its existing controls",
     view.target.querySelector<HTMLInputElement>("[data-testid='transition-duration']")?.value,
   ).toBe("12");
   expect(
+    view.target.querySelector<HTMLInputElement>("[data-testid='transition-audio-crossfade']")
+      ?.checked,
+  ).toBe(false);
+  expect(
     view.target.querySelector<HTMLButtonElement>("button[aria-label='元に戻す']")?.disabled,
   ).toBe(false);
+  const transitionType = view.target.querySelector<HTMLSelectElement>(
+    "[data-testid='transition-type']",
+  )!;
+  transitionType.value = "crossfade";
+  transitionType.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(
+    view.target.querySelector<HTMLElement>("[data-item-id='video-two']")?.dataset.startFrame,
+  ).toBe("18");
+  const audioCrossfade = view.target.querySelector<HTMLInputElement>(
+    "[data-testid='transition-audio-crossfade']",
+  )!;
+  expect(audioCrossfade.disabled).toBe(false);
+  view.target.querySelector<HTMLButtonElement>("button[aria-label='元に戻す']")!.click();
+  await settle();
+  expect(
+    view.target.querySelector<HTMLElement>("[data-item-id='video-two']")?.dataset.startFrame,
+  ).toBe("30");
+  expect(
+    view.target.querySelector<HTMLSelectElement>("[data-testid='transition-type']")?.value,
+  ).toBe("dip");
   await view.close();
 });
 

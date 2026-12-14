@@ -1948,7 +1948,14 @@ test("V2 audio omits clips whose effective gain is not positive", async () => {
       captionOutline: "0",
       titleFont: "sans",
     },
-    { nativeVisuals: [], hasNativeItems: false, durationFrames: 30 },
+    {
+      nativeVisuals: [],
+      transitions: [],
+      transitionDiagnostics: [],
+      effectSegments: [],
+      hasNativeItems: false,
+      durationFrames: 30,
+    },
   );
   assert.deepEqual(renderPlan.audioClips, []);
 });
