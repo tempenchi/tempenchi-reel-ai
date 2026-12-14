@@ -2293,6 +2293,19 @@ function shiftNativeTransitionFollowers(
     moved.set(visual.id, visual);
     const linkedAudio = getLinkedSourceAudioPair(plan, visual.id)?.[1];
     if (linkedAudio) moved.set(linkedAudio.id, linkedAudio);
+    const wrapper = plan.legacyV1?.sceneWrappers.find(
+      (candidate) => candidate.baseItemId === visual.id,
+    );
+    if (wrapper) {
+      for (const childId of [
+        ...wrapper.layerItemIds,
+        ...wrapper.captionItemIds,
+        ...(wrapper.sourceAudioItemId ? [wrapper.sourceAudioItemId] : []),
+        ...(wrapper.transitionOutItemId ? [wrapper.transitionOutItemId] : []),
+      ]) {
+        if (childId !== excludedTransitionId) moved.set(childId, itemAt(plan, childId));
+      }
+    }
   }
   for (const transition of plan.items) {
     if (

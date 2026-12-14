@@ -283,6 +283,62 @@ it("moves following transitions and linked audio in one atomic ripple while pres
   expect(itemById(deleted, "independent-audio").startFrame).toBe(330);
 });
 
+it("ripples legacy wrapper children with their base when changing a native boundary transition", () => {
+  const current = migrateV1({
+    schemaVersion: 1,
+    id: "native-transition-legacy-ripple",
+    fps: 30,
+    style: "default",
+    scenes: [
+      {
+        id: "first",
+        type: "video",
+        asset: "assets/first.mp4",
+        durationFrames: 100,
+        transitionOut: { type: "cut", durationFrames: 0 },
+        framing,
+      },
+      {
+        id: "last",
+        type: "video",
+        asset: "assets/last.mp4",
+        durationFrames: 100,
+        transitionOut: { type: "cut", durationFrames: 0 },
+        framing,
+        hasAudio: true,
+        layers: [
+          {
+            id: "last-layer",
+            type: "image",
+            asset: "assets/last-layer.png",
+            startFrame: 10,
+            durationFrames: 20,
+            framing,
+            layout: {
+              landscape: { x: 0, y: 0, width: 1, height: 1 },
+              portrait: { x: 0, y: 0, width: 1, height: 1 },
+            },
+          },
+        ],
+        captions: [{ text: "last caption", startFrame: 80, durationFrames: 20 }],
+      },
+    ],
+  });
+  const [first, last] = current.legacyV1!.sceneWrappers;
+  if (!first || !last) throw new Error("legacy scene fixture is incomplete");
+
+  const added = addNativeTransitionAtCut(current, first.baseItemId, idFactory);
+  const crossfade = setTransitionType(added.plan, added.itemId, "crossfade");
+
+  expect(itemById(crossfade, last.baseItemId).startFrame).toBe(88);
+  expect(itemById(crossfade, last.layerItemIds[0]!).startFrame).toBe(98);
+  expect(itemById(crossfade, last.captionItemIds[0]!).startFrame).toBe(168);
+  expect(itemById(crossfade, last.sourceAudioItemId!).startFrame).toBe(88);
+  const legacyRenderPlan = partitionV2RenderPlan(crossfade).legacyPlan;
+  expect(legacyRenderPlan).toBeDefined();
+  expect(() => projectMigratedV2ToV1(legacyRenderPlan)).not.toThrow();
+});
+
 it("rejects a locked ripple without changing the original plan", () => {
   const current = nativeTransitionPlan();
   const transition = itemById(current, "transition-one");
