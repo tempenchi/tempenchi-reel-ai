@@ -29,19 +29,19 @@
     "test": "pnpm run build:editor-server && node scripts/run-node-tests.mjs && python3 -m unittest discover -s tests -p 'test_*.py'"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@typescript/native": "npm:typescript@7",
     "gsap": "3.15.1",
     "happy-dom": "21.0.4",
     "hyperframes": "0.9.28",
-    "svelte": "5.60.2",
-    "svelte-check": "4.7.9",
+    "svelte": "5.61.0",
+    "svelte-check": "4.8.0",
     "typescript": "~6.0.3",
-    "vite-plus": "1.9.0"
+    "vite-plus": "1.10.0"
   },
   "dependencies": {
-    "@elevenlabs/elevenlabs-js": "^2.81.0"
+    "@elevenlabs/elevenlabs-js": "^2.82.0"
   }
 }
